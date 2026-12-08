@@ -2,3 +2,7 @@ packages:
   - packages/*
   - apps/*
   - workers/render
+
+# This machine has a newer pnpm than "packageManager" pins. Without this, pnpm tries to download and
+# switch to the pinned version on every command, and hangs when that download was ever interrupted.
+pmOnFail: ignore
