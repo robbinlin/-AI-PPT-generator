@@ -159,6 +159,32 @@ function progressPlan<T extends { id: string }>(all: T[], targets: T[], weightOf
   };
 }
 
+/**
+ * Runs `fn` over `items`, `concurrency` at a time, in order. The first failure stops every worker
+ * from taking another item (no more LLM calls paid for a job that is about to be retried), and the
+ * calls already under way are waited for before it is rethrown, so nothing writes after the job
+ * has been marked failed or re-queued.
+ */
+export async function runUntilFirstFailure<T>(items: T[], concurrency: number, signal: AbortSignal, fn: (item: T) => Promise<void>): Promise<void> {
+  let cursor = 0;
+  let failure: { err: unknown } | undefined;
+  const worker = async () => {
+    for (;;) {
+      if (failure || signal.aborted) return;
+      const i = cursor++;
+      if (i >= items.length) return;
+      try {
+        await fn(items[i]!);
+      } catch (err) {
+        failure ??= { err };
+        return;
+      }
+    }
+  };
+  await Promise.allSettled(Array.from({ length: Math.max(1, concurrency) }, () => worker()));
+  if (failure) throw failure.err;
+}
+
 export function makeGenerationHandlers(seams: GenerationSeams) {
   const generateOutline: JobHandler<{ type: "generate_outline"; force: boolean }> = async (ctx) => {
     const { detail, visibleScenes, slidesById } = await loadDetail(ctx);
@@ -197,13 +223,8 @@ export function makeGenerationHandlers(seams: GenerationSeams) {
     // the neighbouring slides and, when it is already written, the previous page's script.
     const concurrency = Math.max(1, Math.min(ctx.config.SCRIPT_CONCURRENCY ?? 3, targets.length));
     const results = new Map<string, string>();
-    let cursor = 0;
-    const worker = async () => {
-      for (;;) {
-        const i = cursor++;
-        if (i >= targets.length) return;
-        if (ctx.signal.aborted) return;
-        const scene = targets[i]!;
+    await runUntilFirstFailure(targets, concurrency, ctx.signal, async (scene) => {
+      {
         const pos = visibleScenes.findIndex((s) => s.id === scene.id);
         const slide = slidesById.get(scene.slideId)!;
         const prevScene = pos > 0 ? visibleScenes[pos - 1] : undefined;
@@ -224,8 +245,7 @@ export function makeGenerationHandlers(seams: GenerationSeams) {
         ctx.publish({ kind: "script", script: rev });
         await ctx.emit(plan.finish(scene), `第 ${pageNo(scene)} 頁講稿完成`);
       }
-    };
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    });
     for (const scene of targets) {
       const id = results.get(scene.id);
       if (id) ids.push(id);
@@ -253,13 +273,24 @@ export function makeGenerationHandlers(seams: GenerationSeams) {
     const withScript = narratedCandidates(detail);
     const targets = speechTargets(detail, { sceneIds: ctx.job.payload.sceneIds, force: ctx.job.payload.force, jobId: ctx.job.id });
     const plan = progressPlan(withScript, targets, narrationWeight(detail));
-    for (const scene of targets) {
-      const n = pageNo(scene);
-      await ctx.emit(plan.start(scene), `正在產生第 ${n} 頁語音`);
-      await speakScene(ctx, detail, scene, (stage, message) => ctx.emit(plan.within(scene, stage), `第 ${n} 頁：${message}`));
-      await ctx.emit(plan.finish(scene), `第 ${n} 頁語音完成`);
+    let processed = 0;
+    for (const target of targets) {
+      throwIfAborted(ctx.signal);
+      const n = pageNo(target);
+      // The job may run for a long time: a script, reading or voice changed meanwhile is voiced as it
+      // is now, and a page that no longer needs speech (hidden, muted, made elsewhere) is left alone.
+      const now = await loadDetail(ctx);
+      const scene = speechTargets(now.detail, { sceneIds: [target.id], force: ctx.job.payload.force, jobId: ctx.job.id })[0];
+      if (!scene) {
+        await ctx.emit(plan.finish(target), `第 ${n} 頁已不需要產生語音`);
+        continue;
+      }
+      await ctx.emit(plan.start(target), `正在產生第 ${n} 頁語音`);
+      await speakScene(ctx, now.detail, scene, (stage, message) => ctx.emit(plan.within(target, stage), `第 ${n} 頁：${message}`));
+      processed++;
+      await ctx.emit(plan.finish(target), `第 ${n} 頁語音完成`);
     }
-    return { processed: targets.length, skipped: withScript.length - targets.length };
+    return { processed, skipped: withScript.length - processed };
   };
 
   const generateAvatar: JobHandler<{ type: "generate_avatar"; sceneIds?: string[]; force: boolean }> = async (ctx) => {
@@ -275,22 +306,48 @@ export function makeGenerationHandlers(seams: GenerationSeams) {
     const plan = progressPlan(candidates, targets, narrationWeight(detail));
     let synthesized = 0;
     let reused = 0;
+    let processed = 0;
+    /**
+     * The page as it is now, with the project's current presenter and voice (a change made while a
+     * long job runs is followed, never animated from the old text or presenter). Undefined when the
+     * page no longer needs a clip.
+     */
+    const current = async (sceneId: string) => {
+      const now = await loadDetail(ctx);
+      const s = now.detail.project.settings;
+      if (!s.avatar.enabled) throw new NonRetryableJobError(AVATAR_DISABLED);
+      if (!s.avatar.providerId || !s.avatar.avatarId) throw new NonRetryableJobError(AVATAR_NOT_SELECTED);
+      if (!avatarInVideo(s.avatar)) throw new NonRetryableJobError(AVATAR_HIDDEN);
+      const scene = avatarTargets(now.detail, { sceneIds: [sceneId], force: ctx.job.payload.force, jobId: ctx.job.id })[0];
+      return scene ? { detail: now.detail, scene, settings: s } : undefined;
+    };
     for (const target of targets) {
+      throwIfAborted(ctx.signal);
       const n = pageNo(target);
-      let scene = target;
+      let now = await current(target.id);
+      if (!now) {
+        await ctx.emit(plan.finish(target), `第 ${n} 頁已不需要產生人像`);
+        continue;
+      }
       // Share of this page's progress spent on speech when it has to be synthesized first.
       let speechShare = 0;
-      if (!audioReady(scene)) {
+      if (!audioReady(now.scene)) {
         speechShare = 0.3;
-        await ctx.emit(plan.start(scene), `正在產生第 ${n} 頁語音`);
-        await speakScene(ctx, detail, scene, (stage, message) => ctx.emit(plan.within(target, stage * speechShare), `第 ${n} 頁：${message}`));
+        await ctx.emit(plan.start(target), `正在產生第 ${n} 頁語音`);
+        await speakScene(ctx, now.detail, now.scene, (stage, message) => ctx.emit(plan.within(target, stage * speechShare), `第 ${n} 頁：${message}`));
         synthesized++;
-        const [row] = await ctx.db.select().from(scenes).where(eq(scenes.id, scene.id)).limit(1);
-        if (!row?.audio.assetId || row.audio.status !== "ready") throw new NonRetryableJobError(`第 ${n} 頁語音產生失敗，無法產生人像`);
-        scene = { ...toScene(row), index: target.index };
+        // Read again after the speech: the presenter may have changed while it was being made.
+        now = await current(target.id);
+        if (!now) {
+          await ctx.emit(plan.finish(target), `第 ${n} 頁已不需要產生人像`);
+          continue;
+        }
+        if (!audioReady(now.scene)) throw new NonRetryableJobError(`第 ${n} 頁語音產生失敗，無法產生人像`);
       }
+      const { scene, settings } = now;
       const audioAssetId = scene.audio.assetId!;
       const inputHash = avatarInputHash({ audioAssetId, settings });
+      processed++;
       if (await reuseAvatarClip(ctx, scene.id, inputHash)) {
         reused++;
         await ctx.emit(plan.finish(target), `第 ${n} 頁沿用先前做好的人像（不另收費）`);
@@ -300,7 +357,7 @@ export function makeGenerationHandlers(seams: GenerationSeams) {
       await seams.generateAvatar({ ctx, scene, audioAssetId, settings, inputHash });
       await ctx.emit(plan.finish(target), `第 ${n} 頁人像完成`);
     }
-    return { processed: targets.length, skipped: candidates.length - targets.length, synthesized, reused };
+    return { processed, skipped: candidates.length - processed, synthesized, reused };
   };
 
   const renderVideo: JobHandler<{ type: "render_video"; preset: "preview_540p" | "hd_1080p"; burnSubtitles?: boolean }> = async (ctx) => {
@@ -329,34 +386,52 @@ export function makeGenerationHandlers(seams: GenerationSeams) {
    * latest script, translated with the neighbouring pages and the source glossary as context.
    * The scripts count as AI-written and current for the copy's slides, so nothing reads 需更新.
    */
-  const translateScripts: JobHandler<{ type: "translate_script"; sourceProjectId: string; targetLanguage: Language }> = async (ctx) => {
+  const translateScripts: JobHandler<{
+    type: "translate_script";
+    sourceProjectId: string;
+    targetLanguage: Language;
+    scenePairs?: Array<{ source: string; target: string }>;
+  }> = async (ctx) => {
     const { project, detail, slidesById } = await loadDetail(ctx);
     const source = await getProjectDetail(ctx.db, project.ownerId, ctx.job.payload.sourceProjectId);
     const settings = detail.project.settings;
     const from = source.project.settings.language;
     const to = ctx.job.payload.targetLanguage;
     const srcByIndex = new Map(source.scenes.map((s) => [s.index, s]));
-    const srcText = (index: number) => {
-      const sc = srcByIndex.get(index);
-      return sc ? (source.scripts[sc.id]?.script ?? "").trim() : "";
+    const textOf = (sc: Scene | undefined) => (sc ? (source.scripts[sc.id]?.script ?? "").trim() : "");
+    // Which source page fills which page here: fixed when the copy was made (payload), so pages
+    // reordered or a deck replaced since then never get another page's script; pairs whose pages
+    // are gone are skipped. Jobs queued before the pairs were recorded match pages by position.
+    const sourceOf = new Map<string, Scene>();
+    const pairs = ctx.job.payload.scenePairs;
+    if (pairs) {
+      const srcById = new Map(source.scenes.map((s) => [s.id, s]));
+      const here = new Set(detail.scenes.map((s) => s.id));
+      for (const p of pairs) {
+        const sc = srcById.get(p.source);
+        if (sc && here.has(p.target)) sourceOf.set(p.target, sc);
+      }
+    } else {
+      for (const s of detail.scenes) {
+        const sc = srcByIndex.get(s.index);
+        if (sc) sourceOf.set(s.id, sc);
+      }
+    }
+    const srcText = (scene: Scene) => textOf(sourceOf.get(scene.id));
+    // Context: the source page's neighbours in the source deck.
+    const srcNeighbour = (scene: Scene, step: number) => {
+      const sc = sourceOf.get(scene.id);
+      return sc ? textOf(srcByIndex.get(sc.index + step)) : "";
     };
     // Same slide order and outline hash withEffectiveStatuses uses, so the scripts read as current.
     const orderedSlides = detail.scenes.map((s) => slidesById.get(s.slideId)).filter((s): s is Slide => !!s);
     const outlineHash = detail.outline?.inputHash ?? outlineInputHash(orderedSlides, settings);
     // A retry skips pages this job already translated (edits made there meanwhile are kept).
-    const targets = detail.scenes.filter((s) => srcText(s.index) && !doneBy(ctx.job.id, s.script));
-    const plan = progressPlan(targets, targets, (s) => srcText(s.index).length);
+    const targets = detail.scenes.filter((s) => srcText(s) && !doneBy(ctx.job.id, s.script));
+    const plan = progressPlan(targets, targets, (s) => srcText(s).length);
     let translated = 0;
     // Pages are independent (context comes from the source text), so a few run at once.
     const concurrency = Math.max(1, Math.min(ctx.config.SCRIPT_CONCURRENCY ?? 3, targets.length));
-    let cursor = 0;
-    const worker = async () => {
-      for (;;) {
-        const scene = targets.at(cursor++);
-        if (!scene || ctx.signal.aborted) return;
-        await translateOne(scene);
-      }
-    };
     const translateOne = async (scene: Scene) => {
       throwIfAborted(ctx.signal);
       const i = detail.scenes.findIndex((s) => s.id === scene.id);
@@ -366,9 +441,9 @@ export function makeGenerationHandlers(seams: GenerationSeams) {
         settings,
         from,
         to,
-        script: srcText(scene.index),
-        previousScript: srcText(scene.index - 1) || undefined,
-        nextScript: srcText(scene.index + 1) || undefined,
+        script: srcText(scene),
+        previousScript: srcNeighbour(scene, -1) || undefined,
+        nextScript: srcNeighbour(scene, 1) || undefined,
         glossary: source.outline?.glossary ?? [],
         title: source.project.name,
         pageNumber: pageNo(scene),
@@ -396,7 +471,7 @@ export function makeGenerationHandlers(seams: GenerationSeams) {
       translated++;
       await ctx.emit(plan.finish(scene), `第 ${pageNo(scene)} 頁翻譯完成`);
     };
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    await runUntilFirstFailure(targets, concurrency, ctx.signal, translateOne);
     throwIfAborted(ctx.signal);
     return { translated, skipped: detail.scenes.length - translated };
   };

@@ -527,9 +527,10 @@ describe("duplicate jobs", () => {
       const again = await t.app.inject({ method: "POST", url: `/projects/${id}/jobs`, payload: { type: "synthesize_speech", force: false } });
       expect(again.statusCode).toBe(409);
       expect(again.json().error.message).toContain("已經在進行中");
-      // Another kind of job is fine.
+      // Writing the scripts of pages being voiced would leave the voices stale the moment they land.
       const other = await t.app.inject({ method: "POST", url: `/projects/${id}/jobs`, payload: { type: "generate_script", force: false } });
-      expect(other.statusCode).toBe(202);
+      expect(other.statusCode).toBe(409);
+      expect(other.json().error.message).toContain("產生語音");
       // A presenter job also makes narration: it waits for the speech job too.
       const avatar = await t.app.inject({ method: "POST", url: `/projects/${id}/jobs`, payload: { type: "generate_avatar", force: false } });
       expect(avatar.statusCode).toBe(409);

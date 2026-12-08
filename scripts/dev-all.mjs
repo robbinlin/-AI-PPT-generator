@@ -7,7 +7,8 @@
 //   pnpm dev:windows      舊方式（僅 Windows）：每個服務各開一個 PowerShell 視窗
 //
 // 停止：按一次 Ctrl+C，等「已全部停止」。API 會先把進行中的工作收好（最多約 25 秒）；
-// 再按一次 Ctrl+C 才是強制結束。已經在跑的服務（健康檢查有回應）會略過，不會重複啟動。
+// 再按一次 Ctrl+C 才是強制結束。已經在跑的服務（健康檢查確認是本系統的服務）會略過，不會重複啟動；
+// 連接埠被其他程式占用時會說明並略過（選用服務）或停止（必要服務）。
 import { spawn, spawnSync } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -81,19 +82,59 @@ const dim = (s) => paint("2", s);
 const bold = (s) => paint("1", s);
 const say = (line = "") => process.stdout.write(`${line}\n`);
 
-// Vite may listen on ::1 only (Windows resolves localhost to IPv6 first), so try both hosts and
-// count any HTTP answer as "up".
-async function isUp(url) {
-  for (const u of [url, url.replace("127.0.0.1", "localhost")]) {
+/**
+ * Whether an answer on a service's port is really that service: a 2xx with its own health body
+ * (API, local TTS, local avatar) or our Vite page (web). Anything else is another program holding
+ * the port (e.g. a `python -m http.server` on 8765 answering /health with 404).
+ */
+export function isOurAnswer(serviceId, status, body) {
+  if (status < 200 || status >= 300) return false;
+  if (serviceId === "web") return body.includes("/@vite/client") && body.includes("/src/main.tsx");
+  let j;
+  try {
+    j = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  if (!j || typeof j !== "object" || j.ok !== true) return false;
+  if (serviceId === "api") return typeof j.version === "string" && !("engine" in j) && !("engines" in j);
+  if (serviceId === "avatar") return typeof j.engine === "string" && "modelsReady" in j;
+  if (serviceId === "tts") return typeof j.engines === "object" && j.engines !== null;
+  return false;
+}
+
+// Vite may listen on ::1 only (Windows resolves localhost to IPv6 first), so try both hosts.
+/** "ours" (our service answers), "foreign" (another program answers on the port) or "down". */
+async function probe(s, timeoutMs = 1500) {
+  let foreign = false;
+  for (const u of [s.health, s.health.replace("127.0.0.1", "localhost")]) {
     try {
-      await fetch(u, { signal: AbortSignal.timeout(1500) });
-      return true;
+      const res = await fetch(u, { signal: AbortSignal.timeout(timeoutMs) });
+      const body = await res.text().catch(() => "");
+      if (isOurAnswer(s.id, res.status, body)) return "ours";
+      foreign = true;
     } catch {
       /* try the next host */
     }
   }
-  return false;
+  return foreign ? "foreign" : "down";
 }
+
+/**
+ * Before starting anything: asked a few times, with a longer wait, so an API busy with a long
+ * request (or a slow start) is not taken for absent and started a second time.
+ */
+async function probeBeforeStart(s) {
+  let last = "down";
+  for (let i = 0; i < 3; i++) {
+    last = await probe(s, 3000);
+    if (last === "ours") return last;
+    if (i < 2) await new Promise((r) => setTimeout(r, 700));
+  }
+  return last;
+}
+
+const portOf = (url) => new URL(url).port;
 
 /** What a line of service output means for the terminal when not in --verbose. */
 export function classify(serviceId, line, state = {}) {
@@ -134,10 +175,22 @@ async function main() {
       say(dim(`－ ${s.name}：尚未安裝，略過（要用時先執行 ${s.install}）`));
       continue;
     }
-    if (await isUp(s.health)) {
+    const state = await probeBeforeStart(s);
+    if (state === "ours") {
       say(green(`✔ ${s.name} 已在執行`));
       s.ready = true;
+      s.alreadyRunning = true;
       continue;
+    }
+    if (state === "foreign") {
+      const port = portOf(s.health);
+      if (!s.required) {
+        say(yellow(`－ ${s.name}：連接埠 ${port} 已被其他程式占用（不是${s.name}服務），所以略過這個選用服務。要使用它，請關閉占用 ${port} 的程式後重新執行 pnpm dev。`));
+        continue;
+      }
+      say(red(`✖ ${s.name}：連接埠 ${port} 已被其他程式占用（不是本系統的${s.name}），無法啟動。請關閉占用 ${port} 的程式後重新執行 pnpm dev。`));
+      process.exitCode = 1;
+      return;
     }
     toStart.push(s);
   }
@@ -193,10 +246,19 @@ async function main() {
     };
     s.child.stdout.on("data", onData);
     s.child.stderr.on("data", onData);
-    s.child.on("error", (err) => say(red(`✖ ${s.name} 無法啟動：${err.message}`)));
-    s.child.on("exit", (code, signal) => {
+    const finish = () => {
+      if (s.exited) return false;
       s.exited = true;
       s.log.end();
+      return true;
+    };
+    // Could not be started at all (missing program, no permission): there will be no "exit", so it
+    // counts as ended here, or stopping would wait for it until the deadline.
+    s.child.on("error", (err) => {
+      if (finish()) say(red(`✖ ${s.name} 無法啟動：${err.message}`));
+    });
+    s.child.on("exit", (code, signal) => {
+      if (!finish()) return;
       if (stopping) return void say(dim(`－ ${s.name} 已停止`));
       say(red(`✖ ${s.name} 意外停止（${signal ?? `代碼 ${code}`}）。最後的輸出：`));
       for (const line of s.tail.filter((l) => l.trim()).slice(-12)) say(dim(`    ${line}`));
@@ -213,7 +275,7 @@ async function main() {
       // `checking`: a slow probe must not be started again by the next tick.
       if (s.ready || s.exited || s.checking) continue;
       s.checking = true;
-      const up = await isUp(s.health);
+      const up = (await probe(s)) === "ours";
       s.checking = false;
       if (up && !s.ready) {
         s.ready = true;
@@ -235,6 +297,7 @@ async function main() {
   const alive = () => toStart.filter((s) => !s.exited);
   const forceKill = () => {
     for (const s of alive()) {
+      if (!s.child.pid) continue; // never started
       // /T: the TTS worker runs its engines as child processes.
       if (win) spawnSync("taskkill", ["/PID", String(s.child.pid), "/T", "/F"], { stdio: "ignore" });
       else {
@@ -266,11 +329,25 @@ async function main() {
       if (alive().length > 0) return;
       clearInterval(done);
       clearTimeout(deadline);
-      say(green("已全部停止。"));
+      // Only what this launcher started; services that were already running are left alone.
+      const left = services.filter((s) => s.alreadyRunning).map((s) => s.name);
+      say(green(left.length ? `已停止這次啟動的服務（${toStart.map((s) => s.name).join("、")}）。` : "已全部停止。"));
+      if (left.length) say(dim(`  ${left.join("、")} 原本就在執行，沒有停止。`));
       process.exit(0);
     }, 200);
   };
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"]) process.on(sig, () => stop(sig));
+  // Any other way out (a crash in this script, process.exit elsewhere): never leave children
+  // behind. Normally none are alive here; on Windows a child the console's Ctrl+C did not reach
+  // (or its own children) would otherwise keep running, holding its port.
+  process.on("exit", () => {
+    if (alive().length) forceKill();
+  });
+  process.on("uncaughtException", (err) => {
+    say(red(`✖ 啟動程式發生錯誤：${err?.message ?? err}`));
+    forceKill();
+    process.exit(1);
+  });
 }
 
 /** Legacy mode (Windows): one PowerShell window per service; closing a window stops that service. */

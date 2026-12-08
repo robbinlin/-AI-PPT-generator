@@ -1409,6 +1409,12 @@ export class MockApiClient implements ApiClient {
     const settings = ps.detail.project.settings;
     const all = options.scope === "all";
     const scenes = this.visibleScenes(ps).filter((s) => !options.sceneIds || options.sceneIds.includes(s.id));
+    if (type === "generate_outline") {
+      // One planning call over the whole deck (like the API: nothing to do without visible pages).
+      const n = this.visibleScenes(ps).length;
+      const cost = n && (all || !ps.detail.outline) ? 0.003 : 0;
+      return { lines: cost ? [{ providerId: settings.llmProviderId, unit: "tokens_out", quantity: 1500, estimatedCost: cost }] : [], total: cost, currency: "USD", sceneCount: cost ? n : 0 };
+    }
     if (type === "translate_script") {
       const pages = scenes.filter((s) => ps.detail.scripts[s.id]?.script.trim());
       const cost = round(pages.length * 0.002);

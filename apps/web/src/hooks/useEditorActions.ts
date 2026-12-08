@@ -16,7 +16,8 @@ import {
   twdShort,
   unknownEstimateContent,
 } from "../lib/paidJobs";
-import { pickLike, visibleScenes } from "../lib/settingsImpact";
+import { createSerialSaver } from "../lib/saveQueue";
+import { pageRanges, pickLike, visibleScenes } from "../lib/settingsImpact";
 import { confirmAction } from "../store/confirmStore";
 import { editorStore } from "../store/editorStore";
 import { toast } from "../store/toastStore";
@@ -24,6 +25,16 @@ import { toast } from "../store/toastStore";
 export interface EnqueueOptions {
   /** false skips the estimate + confirmation (the caller already asked). */
   confirm?: boolean;
+  /** Always show the priced confirmation, even for a cheap run (e.g. it replaces scripts). */
+  alwaysConfirm?: boolean;
+  /** Replaces the confirmation's title. */
+  title?: string;
+  /** Lines shown above the price in the confirmation. */
+  lines?: string[];
+  /** Said before the confirmation's own note. */
+  note?: string;
+  /** Show the confirmation as destructive (it replaces work). */
+  danger?: boolean;
 }
 
 /** What a settings change makes stale: `audio` (voice, speed…) also stales avatars and subtitles. */
@@ -121,6 +132,14 @@ export function useEditorActions() {
         toast(fmt(t.jobs.waitForVoices, { job: t.jobs.types[voicing.type] }), "info");
         return null;
       }
+      // Speech, presenters and the video are made from the saved scripts: an edit still on screen
+      // (also one typed a moment ago) is saved first, and nothing starts from an older text.
+      const unsavedPages = await flushDrafts();
+      if (unsavedPages.length) {
+        toast(fmt(t.script.flushFailed, { pages: pageRanges(unsavedPages), job: t.jobs.types[req.type] }), "error");
+        return null;
+      }
+      if (store().detail?.project.id !== pid) return null;
       if (ESTIMATED_TYPES.has(req.type) && options.confirm !== false) {
         const type = req.type as EstimateType;
         let estimate: CostEstimate | null = null;
@@ -139,12 +158,19 @@ export function useEditorActions() {
         }
         const avatarProvider = store().detail?.project.settings.avatar.providerId;
         const loss = await avatarLoss(req);
-        if (estimate && (needsConfirm(req, estimate) || loss)) {
-          const ok = await confirmAction(confirmContent(type, req, estimate, avatarProvider, loss));
+        const withExtra = <C extends { title: string; lines: string[]; note: string }>(c: C): C => ({
+          ...c,
+          ...(options.title ? { title: options.title } : {}),
+          lines: [...(options.lines ?? []), ...c.lines],
+          note: [options.note ?? "", c.note].filter(Boolean).join(" "),
+          ...(options.danger ? { danger: true } : {}),
+        });
+        if (estimate && (needsConfirm(req, estimate) || loss || options.alwaysConfirm)) {
+          const ok = await confirmAction(withExtra(confirmContent(type, req, estimate, avatarProvider, loss)));
           if (!ok) return null;
         } else if (!estimate && needsConfirmWithoutEstimate(req)) {
-          // No estimate (network/API error) must never mean "start paid avatars unasked".
-          const ok = await confirmAction(unknownEstimateContent(type, avatarProvider));
+          // No estimate (network/API error) must never mean "start unasked": the price is unknown.
+          const ok = await confirmAction(withExtra(unknownEstimateContent(type, avatarProvider, loss)));
           if (!ok) return null;
         }
       }
@@ -176,8 +202,8 @@ export function useEditorActions() {
       // Page statuses (需更新) and render freshness are derived from settings on the server.
       if (req.settings) {
         try {
-          const fresh = await api.getProject(detail.project.id);
-          if (store().detail?.project.id === fresh.project.id) store().load(fresh);
+          // Events arriving meanwhile are replayed on top (a snapshot must not undo them).
+          await store().refresh(() => api.getProject(detail.project.id));
         } catch {
           // The next event or reload catches up.
         }
@@ -253,25 +279,62 @@ export function useEditorActions() {
       }
     };
 
-    const saveScript = async (sceneId: string, text: string, options: { quiet?: boolean } = {}): Promise<void> => {
-      const failedBefore = store().saveState[sceneId]?.status === "error";
-      store().markSaving(sceneId);
-      try {
-        const rev = await api.updateScript(projectId(), sceneId, { script: text });
-        store().markSaved(sceneId, rev, text);
-      } catch (err) {
-        store().markSaveError(sceneId, errorMessage(err));
-        // The inline note is easy to miss: say it once, with a way to try again.
-        if (!options.quiet && !failedBefore) {
-          toast(fmt(t.script.saveFailedToast, { n: pageNo(sceneId), message: errorMessage(err) }), "error", {
-            label: t.app.retry,
-            run: () => {
-              const draft = store().drafts[sceneId];
-              if (draft !== undefined) void saveScript(sceneId, draft);
-            },
-          });
+    // Saves are serialised per page (lib/saveQueue): one request at a time, then only the latest text.
+    const failedBefore = new Map<string, boolean>();
+    const lastError = new Map<string, string>();
+    const saver = createSerialSaver(
+      async (sceneId, text) => {
+        // The project this save belongs to, even if another one is opened while it runs.
+        const pid = projectId();
+        const here = () => store().detail?.project.id === pid;
+        if (!failedBefore.has(sceneId)) failedBefore.set(sceneId, store().saveState[sceneId]?.status === "error");
+        store().markSaving(sceneId);
+        try {
+          const rev = await api.updateScript(pid, sceneId, { script: text });
+          if (here()) store().markSaved(sceneId, rev, text);
+          return true;
+        } catch (err) {
+          lastError.set(sceneId, errorMessage(err));
+          if (here()) store().markSaveError(sceneId, errorMessage(err));
+          return false;
         }
+      },
+      (sceneId, ok, { loud }) => {
+        const wasFailing = failedBefore.get(sceneId) ?? false;
+        failedBefore.delete(sceneId);
+        // The inline note is easy to miss: say it once, with a way to try again.
+        if (ok || !loud || wasFailing) return;
+        toast(fmt(t.script.saveFailedToast, { n: pageNo(sceneId), message: lastError.get(sceneId) ?? "" }), "error", {
+          label: t.app.retry,
+          run: () => {
+            const draft = store().drafts[sceneId];
+            if (draft !== undefined) void saveScript(sceneId, draft);
+          },
+        });
+      },
+    );
+
+    /** Resolves true once `text` (or a newer text for the page) is saved. */
+    const saveScript = (sceneId: string, text: string, options: { quiet?: boolean } = {}): Promise<boolean> => saver.save(sceneId, text, options);
+
+    /**
+     * Before anything is made from the scripts (speech, presenters, the video): save every edit
+     * still on screen — also one typed within the autosave delay — and wait for it. Returns the
+     * page numbers that could not be saved (empty when all is saved).
+     */
+    const flushDrafts = async (): Promise<number[]> => {
+      // Twice at most: text typed while the first round was saving goes in the second.
+      for (let round = 0; round < 2; round++) {
+        const { drafts, saveState } = store();
+        const open = Object.entries(drafts).filter(([id]) => round === 0 || saveState[id]?.status !== "error");
+        if (!open.length) break;
+        await Promise.all(open.map(([id, text]) => saveScript(id, text, { quiet: true })));
       }
+      await saver.idle();
+      const left = store();
+      return Object.keys(left.drafts)
+        .map((id) => pageNo(id))
+        .sort((a, b) => a - b);
     };
 
     /**
@@ -296,6 +359,7 @@ export function useEditorActions() {
       changeSettings,
 
       saveScript,
+      flushDrafts,
       saveSubtitle,
 
       async cancelJob(jobId: string): Promise<void> {

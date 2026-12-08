@@ -8,7 +8,6 @@ import { usePendingEstimate } from "../../hooks/usePendingEstimate";
 import { fmt, t } from "../../i18n";
 import { twdShort } from "../../lib/paidJobs";
 import { pageRanges } from "../../lib/settingsImpact";
-import { confirmAction } from "../../store/confirmStore";
 import { visibleScenes } from "../../lib/settingsImpact";
 import { useEditor } from "../../store/editorStore";
 import { Button } from "../ui/Button";
@@ -87,16 +86,20 @@ export function BatchMenu({ actions, onReplace }: { actions: Pick<EditorActions,
     if (kind === "generate_script" && !force) void actions.enqueue({ type: kind, force, sceneIds: scriptMissing });
     else void actions.enqueue({ type: kind, force });
   };
-  const rewriteStale = async () => {
+  // The normal priced confirmation (cost, wait, and how many finished presenter clips would need
+  // redoing), always shown, with what this rewrite replaces on top.
+  const rewriteStale = () => {
     setOpen(false);
-    const ok = await confirmAction({
-      title: t.batch.rewriteStaleTitle,
-      lines: [fmt(t.batch.rewriteStalePages, { pages: pageRanges(scenesNow.filter((s) => scriptStale.includes(s.id)).map((s) => s.index + 1)) })],
-      note: t.batch.rewriteStaleNote,
-      confirmLabel: t.batch.rewriteStaleConfirm,
-      danger: true,
-    });
-    if (ok) void actions.enqueue({ type: "generate_script", force: true, sceneIds: scriptStale }, { confirm: false });
+    void actions.enqueue(
+      { type: "generate_script", force: true, sceneIds: scriptStale },
+      {
+        alwaysConfirm: true,
+        title: t.batch.rewriteStaleTitle,
+        lines: [fmt(t.batch.rewriteStalePages, { pages: pageRanges(scenesNow.filter((s) => scriptStale.includes(s.id)).map((s) => s.index + 1)) })],
+        note: t.batch.rewriteStaleNote,
+        danger: true,
+      },
+    );
   };
 
   const rows: Array<{ kind: Kind; label: string; list: Scene[]; redo: boolean; off?: string }> = [
@@ -131,7 +134,7 @@ export function BatchMenu({ actions, onReplace }: { actions: Pick<EditorActions,
                       {pending > 0 && cost[r.kind] && <span className="ml-1 text-xs text-neutral-400">（{twdShort(cost[r.kind]!.total, cost[r.kind]!.currency)}）</span>}
                     </button>
                     {r.kind === "generate_script" && scriptStale.length > 0 && (
-                      <button type="button" role="menuitem" className={`${item} text-neutral-300`} disabled={disabled} onClick={() => void rewriteStale()} data-testid="rewrite-stale">
+                      <button type="button" role="menuitem" className={`${item} text-neutral-300`} disabled={disabled} onClick={rewriteStale} data-testid="rewrite-stale">
                         {fmt(t.batch.rewriteStale, { n: scriptStale.length })}
                         <span className="block text-xs text-amber-300">{t.batch.rewriteStaleHint}</span>
                       </button>

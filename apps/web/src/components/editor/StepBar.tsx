@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { avatarInVideo } from "@lvs/shared";
-import { Check, ChevronRight } from "lucide-react";
+import { Check, ChevronRight, Download } from "lucide-react";
 import type { ProjectDetail } from "@lvs/shared";
 import type { EstimateType } from "../../api/types";
 import type { EditorActions } from "../../hooks/useEditorActions";
@@ -11,6 +11,8 @@ import { twdShort } from "../../lib/paidJobs";
 import { confirmReplaceSource } from "../../lib/replaceSource";
 import { isVideoCurrent, latestProjectAsset } from "../../lib/scenes";
 import { visibleScenes } from "../../lib/settingsImpact";
+import { useAssetUrl } from "../../api/context";
+import { saveVideo } from "../../lib/saveFiles";
 import { useEditor } from "../../store/editorStore";
 import { toast } from "../../store/toastStore";
 import { Button } from "../ui/Button";
@@ -25,6 +27,8 @@ type StepId = "upload" | "script" | "voice" | "avatar" | "export";
 interface Step {
   id: StepId;
   done: boolean;
+  /** Done because the exported video is current, though not every page has it (left out on purpose). */
+  partial?: boolean;
   skipped?: boolean;
   busy: boolean;
   count?: { done: number; total: number };
@@ -81,6 +85,16 @@ export function buildSteps(detail: ProjectDetail, uploading = false): { steps: S
     for (const s of steps) if (s.id !== "upload") s.done = false;
     return { steps, next: undefined, allHidden };
   }
+  // A current exported video means the work is done: pages without a presenter (or anything else)
+  // were left that way on purpose, e.g. a presenter on the first page only. The step reads as
+  // done, with its count; filling the rest stays in 批次產生 as an optional extra.
+  if (videoCurrent) {
+    for (const s of steps) {
+      if (s.done || s.skipped || s.id === "upload" || s.id === "export") continue;
+      s.done = true;
+      s.partial = true;
+    }
+  }
   return { steps, next: steps.find((s) => !s.done && !s.skipped), allHidden };
 }
 
@@ -102,6 +116,9 @@ export function StepBar({ actions }: { actions: EditorActions }) {
   const missingScripts = detail && costType === "generate_script" ? visibleScenes(detail).filter((s) => s.script.status === "missing" || s.script.status === "failed").map((s) => s.id) : undefined;
   const nextCost = usePendingEstimate(detail?.project.id, costType, revision, "pending", missingScripts);
   const undownloaded = useFreshUndownloadedVideo();
+  // All done: the next thing to do is to save the video, right here.
+  const doneVideo = detail && plan && !plan.next && !plan.allHidden ? latestProjectAsset(detail.assets, detail.scenes, "video") : undefined;
+  const doneVideoUrl = useAssetUrl(detail?.project.id, doneVideo?.id);
   if (!detail || !plan) return null;
   const { steps, next, allHidden } = plan;
   const translateJob = detail.activeJobs.find((j) => j.type === "translate_script");
@@ -202,6 +219,8 @@ export function StepBar({ actions }: { actions: EditorActions }) {
                   <span className="text-neutral-400">（{t.steps.skipped}）</span>
                 ) : step.count && !step.done && step.count.total > 0 ? (
                   <span className="text-neutral-400">{fmt(t.steps.progress, step.count)}</span>
+                ) : step.partial && step.count ? (
+                  <span className="text-neutral-400" data-testid={`step-partial-${step.id}`}>{fmt(t.steps.partial, step.count)}</span>
                 ) : null}
               </button>
             </li>
@@ -236,7 +255,21 @@ export function StepBar({ actions }: { actions: EditorActions }) {
           allHidden ? (
             <span className="text-amber-300">{t.steps.allHidden}</span>
           ) : (
-            <span className="text-emerald-300">{undownloaded ? t.steps.doneDownload : t.steps.allDone}</span>
+            <>
+              <span className="hidden text-emerald-300 min-[1200px]:inline">{undownloaded ? t.steps.doneDownload : t.steps.allDone}</span>
+              {doneVideo && (
+                <Button
+                  size="sm"
+                  variant={undownloaded ? "primary" : "secondary"}
+                  icon={Download}
+                  disabled={!doneVideoUrl}
+                  onClick={() => doneVideoUrl && void saveVideo(doneVideoUrl, detail.project.name, doneVideo).then(() => undefined)}
+                  data-testid="step-download"
+                >
+                  {t.export.download}
+                </Button>
+              )}
+            </>
           )
         )}
       </div>

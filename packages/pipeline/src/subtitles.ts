@@ -225,16 +225,16 @@ function alignToTimestamps(
 ): Array<{ start: number; end: number }> {
   const norm = (s: string) => s.toLowerCase();
   const WINDOW = 12;
+  const tsText = ts.map((w) => norm(w.text));
   let p = 0;
-  const out: Array<{ start: number; end: number }> = [];
-  for (let c = 0; c < cueUnits.length; c++) {
+  const match = (units: ReturnType<typeof textUnits>) => {
     let first = -1;
     let last = -1;
-    for (const u of cueUnits[c]!) {
+    for (const u of units) {
       const target = norm(u.text);
       let found = -1;
       for (let j = p; j < Math.min(ts.length, p + WINDOW); j++) {
-        if (norm(ts[j]!.text) === target) {
+        if (tsText[j] === target) {
           found = j;
           break;
         }
@@ -245,9 +245,75 @@ function alignToTimestamps(
         p = found + 1;
       }
     }
-    const start = first >= 0 ? ts[first]!.startSec : prop[c]!.start;
-    const end = last >= 0 ? ts[last]!.endSec : prop[c]!.end;
-    out.push({ start, end: Math.max(end, start) });
+    return { first, last };
+  };
+  const matched: Array<{ start: number; end: number } | undefined> = [];
+  for (let c = 0; c < cueUnits.length; c++) {
+    const units = cueUnits[c]!;
+    let { first, last } = match(units);
+    if (first < 0) {
+      // Nothing within reach: the speech went its own way for a while (a formula or a number read
+      // out in words is longer than the window). Find where this cue's opening is spoken further on
+      // and carry on from there, instead of leaving every later cue unmatched.
+      const at = findOpening(units.map((u) => norm(u.text)), tsText, p);
+      if (at >= 0) {
+        p = at;
+        ({ first, last } = match(units));
+      }
+    }
+    matched.push(first >= 0 ? { start: ts[first]!.startSec, end: Math.max(ts[last]!.endSec, ts[first]!.startSec) } : undefined);
+  }
+  return interpolateUnmatched(matched, prop);
+}
+
+/**
+ * First position at or after `from` where the cue's opening units are spoken in a row. Needs a few
+ * units (up to 4) to agree, so one common character elsewhere is not taken for the cue; a cue of a
+ * single unit is not searched for (too likely to match something else).
+ */
+function findOpening(units: string[], tsText: string[], from: number): number {
+  const k = Math.min(4, units.length);
+  if (k < 2) return -1;
+  for (let j = from; j + k <= tsText.length; j++) {
+    let ok = true;
+    for (let i = 0; i < k && ok; i++) ok = tsText[j + i] === units[i];
+    if (ok) return j;
+  }
+  return -1;
+}
+
+/**
+ * Cues with no matched words are placed between the matched cues around them, sharing that gap by
+ * speaking weight (their proportional lengths), instead of at their proportional spot in the whole
+ * page, which can be seconds away from where they are actually said.
+ */
+function interpolateUnmatched(
+  matched: Array<{ start: number; end: number } | undefined>,
+  prop: Array<{ start: number; end: number }>,
+): Array<{ start: number; end: number }> {
+  const out: Array<{ start: number; end: number }> = [];
+  const total = prop.at(-1)?.end ?? 0;
+  for (let c = 0; c < matched.length; ) {
+    const m = matched[c];
+    if (m) {
+      out.push(m);
+      c++;
+      continue;
+    }
+    let d = c;
+    while (d < matched.length && !matched[d]) d++;
+    const from = c > 0 ? out[c - 1]!.end : 0;
+    const next = matched[d];
+    const to = Math.max(from, next ? next.start : Math.max(total, from));
+    const weights = prop.slice(c, d).map((x) => Math.max(1e-6, x.end - x.start));
+    const sum = weights.reduce((a, b) => a + b, 0);
+    let t = from;
+    for (let i = c; i < d; i++) {
+      const len = ((to - from) * weights[i - c]!) / sum;
+      out.push({ start: t, end: t + len });
+      t += len;
+    }
+    c = d;
   }
   return out;
 }

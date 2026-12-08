@@ -8,7 +8,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, like, ne } from "drizzle-orm";
 import { applyGlossaryChange, mergeGlossary } from "./glossary.js";
 import { getProjectDetail } from "./projects.js";
 import type {
@@ -40,7 +40,7 @@ import { render } from "@lvs/render";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
 import { toAsset, toOutline, toScene } from "../db/mappers.js";
-import { assets, outlineRevisions, projects, scenes, scriptRevisions, slides as slidesTable, timelineRevisions, type SceneRow } from "../db/schema.js";
+import { assets, jobs, outlineRevisions, projects, scenes, scriptRevisions, slides as slidesTable, timelineRevisions, type SceneRow } from "../db/schema.js";
 import { NonRetryableJobError, providerErrorMessage } from "../errors.js";
 import type { JobContext } from "../jobs/context.js";
 import { abortedByShutdown, throwIfAborted } from "../jobs/context.js";
@@ -89,10 +89,17 @@ async function labelled<P>(label: string, fn: () => Promise<P>): Promise<P> {
     if (err?.name === "AbortError" || err instanceof ProviderNotConfiguredError) throw e;
     const msg = providerErrorMessage(e);
     if (msg.startsWith(label)) throw e;
+    // A paid request that may have reached the vendor (connection lost before the answer): the
+    // job's own retry would buy it again, so this one stops and says why.
+    if (err?.name === "RequestMaybeSentError") {
+      throw Object.assign(new NonRetryableJobError(`${label}：${MAYBE_SENT_MESSAGE}`), { cause: e });
+    }
     const wrapped = err instanceof NonRetryableJobError ? new NonRetryableJobError(`${label}：${msg}`) : new Error(`${label}：${msg}`);
     throw Object.assign(wrapped, { cause: e });
   }
 }
+
+export const MAYBE_SENT_MESSAGE = "連線在等待回應時中斷，無法確定服務商是否已收到並計費，為避免重複付費沒有自動重試。請稍後確認網路後再按一次產生";
 
 /** Hold time for a muted scene with no narration. */
 const MUTED_SCENE_SEC = 3;
@@ -397,6 +404,9 @@ export function createGenerationSeams(deps: GenerationDeps): GenerationSeams {
           await ctx.setProviderTaskId(null);
         }
       }
+      // A previous job for this page and these inputs failed or was stopped while its task was
+      // still rendering (network gone while polling): pick that task up instead of buying another.
+      if (!taskId) taskId = await adoptEarlierAvatarTask(ctx, provider, prefix);
       if (!taskId) {
         const { url } = ctx.storage.signUrl(audioAsset.id, config.AVATAR_AUDIO_URL_TTL_SEC);
         // Hand the provider the bytes as well as a URL: HeyGen uploads them as an asset, which
@@ -423,11 +433,13 @@ export function createGenerationSeams(deps: GenerationDeps): GenerationSeams {
 
       const label = `${providerLabel(provider.id)} 產生失敗`;
       const polledTaskId = taskId;
-      const status = await labelled(label, () => pollAvatar(provider, polledTaskId, ctx, config.AVATAR_POLL_INTERVAL_MS, scene.index));
+      const status = await labelled(label, () =>
+        pollAvatar(provider, polledTaskId, ctx, config.AVATAR_POLL_INTERVAL_MS, scene.index, { deadlineMs: config.AVATAR_POLL_DEADLINE_MS }),
+      );
       const resultUrl = status.resultUrl;
       if (!resultUrl) throw new Error(`${label}：第 ${scene.index + 1} 頁的人像影片沒有回傳下載網址（task ${taskId}）`);
-      const clip = await labelled(`下載第 ${scene.index + 1} 頁人像影片失敗`, () => download(resultUrl));
-      const durationSec = status.durationSec ?? audioAsset.durationSec ?? 0;
+      const clip = await labelled(`下載第 ${scene.index + 1} 頁人像影片失敗`, () => downloadWithRetry(resultUrl, ctx.signal));
+      const durationSec = positiveOr(status.durationSec, audioAsset.durationSec ?? 0);
       await usage(ctx, provider.id, [{ unit: "avatar_seconds", quantity: durationSec }]);
       const asset = await putAsset(ctx, {
         kind: "avatar_video",
@@ -454,7 +466,9 @@ export function createGenerationSeams(deps: GenerationDeps): GenerationSeams {
       const workDir = resolve(config.RENDER_WORK_DIR, ctx.job.projectId, ctx.job.id);
       const cacheDir = resolve(config.RENDER_WORK_DIR, ctx.job.projectId, "cache");
       await mkdir(workDir, { recursive: true });
-
+      // The job's own working copy goes however the job ends (failed, stopped, shut down): a
+      // retry starts a new folder. The per-project scene cache next to it is kept.
+      try {
       const assetIds = new Set<string>();
       for (const s of scenesInOrder) for (const id of [s.audio.assetId, s.avatar.assetId]) if (id) assetIds.add(id);
       const slideRows = await ctx.db.select().from(scenes).where(inArray(scenes.id, scenesInOrder.map((s) => s.id)));
@@ -479,7 +493,8 @@ export function createGenerationSeams(deps: GenerationDeps): GenerationSeams {
         const image = imageId ? assetMap.get(imageId) : undefined;
         if (!image) throw new NonRetryableJobError(`第 ${s.index + 1} 頁沒有投影片圖片，請重新上傳簡報`);
         const audio = !s.muted && s.audio.assetId ? assetMap.get(s.audio.assetId) : undefined;
-        const narration = s.muted ? MUTED_SCENE_SEC : (audio?.durationSec ?? s.durationSec ?? 0);
+        // A provider that reported 0 (or nothing usable) is treated as unknown, not as a 0 s page.
+        const narration = s.muted ? MUTED_SCENE_SEC : positiveOr(audio?.durationSec, positiveOr(s.durationSec, 0));
         const durationSec = Math.max(0.5, narration + s.tailPauseSec);
         const avatarAsset = settings.avatar.enabled && !s.muted && s.avatar.status === "ready" && s.avatar.assetId ? assetMap.get(s.avatar.assetId) : undefined;
         const layout = s.avatarLayout ?? settings.avatar.layout;
@@ -530,7 +545,8 @@ export function createGenerationSeams(deps: GenerationDeps): GenerationSeams {
         ffmpegBin: config.FFMPEG_BIN,
         ffprobeBin: config.FFPROBE_BIN,
         signal: ctx.signal,
-        onProgress: (p: number, msg: string) => void ctx.emit(0.1 + p * 0.8, renderProgressMessage(msg, scenesInOrder)),
+        // Best effort: a failed progress write must not become an unhandled rejection (fatal in main.ts).
+        onProgress: (p: number, msg: string) => void ctx.emit(0.1 + p * 0.8, renderProgressMessage(msg, scenesInOrder)).catch(() => undefined),
       });
       await usage(ctx, "render", [{ unit: "render_seconds", quantity: result.renderSeconds }]);
 
@@ -571,12 +587,116 @@ export function createGenerationSeams(deps: GenerationDeps): GenerationSeams {
       });
       await ctx.emit(1, "影片合成完成");
       return { videoAssetId: video.id, ...(srtAssetId ? { srtAssetId } : {}) };
+      } finally {
+        await rm(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => undefined);
+      }
     },
   };
 }
 
-async function pollAvatar(provider: AvatarProvider, taskId: string, ctx: JobContext, intervalMs: number, sceneIndex: number) {
+/** `n` when it is a usable positive number, else `fallback` (a provider's 0 or NaN means "unknown"). */
+export function positiveOr(n: number | null | undefined, fallback: number): number {
+  return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/**
+ * A failure that says nothing about the task itself: the network, a timeout, the vendor's
+ * gateway or rate limit. Anything else (401, 404, a malformed answer) is final.
+ */
+export function isTransientProviderError(err: unknown): boolean {
+  const e = err as { name?: string; status?: number } | undefined;
+  if (!e || e.name === "AbortError" || err instanceof NonRetryableJobError || err instanceof ProviderNotConfiguredError) return false;
+  if (e.name === "HttpError" && typeof e.status === "number") return e.status === 408 || e.status === 425 || e.status === 429 || e.status >= 500;
+  return true;
+}
+
+/** `scene:hash16:task` (or the older `scene:task`) → the provider's task id. */
+export function taskIdFromSaved(saved: string): string {
+  const rest = saved.slice(saved.indexOf(":") + 1);
+  return rest.includes(":") ? rest.slice(rest.indexOf(":") + 1) : rest;
+}
+
+/** Earlier avatar jobs whose task is still worth resuming (older ones' result links have lapsed). */
+const ADOPT_WINDOW_MS = 7 * 24 * 3600 * 1000;
+
+/**
+ * Takes over the provider task of the latest failed or stopped avatar job made for the same page
+ * and inputs, when the provider still has it (rendering or done). The task moves to this job in
+ * one step, so two jobs never adopt it and it is never adopted twice.
+ */
+export async function adoptEarlierAvatarTask(ctx: JobContext, provider: AvatarProvider, prefix: string): Promise<string | undefined> {
+  const [prior] = await ctx.db
+    .select({ id: jobs.id, providerTaskId: jobs.providerTaskId })
+    .from(jobs)
+    .where(
+      and(
+        eq(jobs.projectId, ctx.job.projectId),
+        eq(jobs.type, "generate_avatar"),
+        inArray(jobs.status, ["failed", "cancelled"]),
+        ne(jobs.id, ctx.job.id),
+        like(jobs.providerTaskId, `${prefix}%`),
+        gte(jobs.finishedAt, new Date(Date.now() - ADOPT_WINDOW_MS)),
+      ),
+    )
+    .orderBy(desc(jobs.finishedAt))
+    .limit(1);
+  if (!prior?.providerTaskId) return undefined;
+  const saved = prior.providerTaskId;
+  const taskId = saved.slice(prefix.length);
+  let st: Awaited<ReturnType<AvatarProvider["getTask"]>>;
+  try {
+    st = await provider.getTask(taskId);
+  } catch (err) {
+    // Unknown to the provider now (expired, deleted): make a new one. Network trouble: try again
+    // later rather than risk paying for a second clip of the same page.
+    if (!isTransientProviderError(err)) return undefined;
+    throw err;
+  }
+  if (st.status === "failed" || st.status === "cancelled") return undefined;
+  const moved = await ctx.db.transaction(async (tx) => {
+    const [claimed] = await tx
+      .update(jobs)
+      .set({ providerTaskId: null })
+      .where(and(eq(jobs.id, prior.id), eq(jobs.providerTaskId, saved)))
+      .returning({ id: jobs.id });
+    if (!claimed) return false;
+    await tx.update(jobs).set({ providerTaskId: saved }).where(eq(jobs.id, ctx.job.id));
+    return true;
+  });
+  if (!moved) return undefined;
+  ctx.log.info("resuming the avatar task of an earlier job", { fromJobId: prior.id, taskId });
+  return taskId;
+}
+
+/**
+ * Stops the provider task a queued avatar job (waiting to retry) still holds. Best effort: a
+ * finished clip cannot be cancelled, and the task id stays on the job so a later job for the
+ * same page can still pick up a clip that was finished anyway.
+ */
+export async function cancelSavedAvatarTask(db: Db, providers: ProviderService, job: { projectId: string; type: string; providerTaskId?: string | null }): Promise<void> {
+  if (job.type !== "generate_avatar" || !job.providerTaskId) return;
+  const [p] = await db.select({ ownerId: projects.ownerId, settings: projects.settings }).from(projects).where(eq(projects.id, job.projectId)).limit(1);
+  const providerId = p?.settings.avatar.providerId;
+  if (!p || !providerId) return;
+  const provider = await providers.avatar(p.ownerId, providerId);
+  await provider.cancelTask(taskIdFromSaved(job.providerTaskId));
+}
+
+export interface PollOptions {
+  /** Give up after this long (the job's retry resumes the same task). */
+  deadlineMs: number;
+  /** Longest wait between status checks while the network is failing. */
+  maxErrorBackoffMs?: number;
+  now?: () => number;
+}
+
+export async function pollAvatar(provider: AvatarProvider, taskId: string, ctx: JobContext, intervalMs: number, sceneIndex: number, opts: PollOptions) {
+  const now = opts.now ?? Date.now;
+  const deadline = now() + opts.deadlineMs;
+  const maxErrorBackoff = opts.maxErrorBackoffMs ?? 60_000;
   let delay = intervalMs;
+  let errorDelay = intervalMs;
+  let failures = 0;
   for (;;) {
     if (ctx.signal.aborted) {
       // Stopped by the user: cancel the task. Shutting down: leave it running at the provider,
@@ -584,12 +704,29 @@ async function pollAvatar(provider: AvatarProvider, taskId: string, ctx: JobCont
       if (!abortedByShutdown(ctx.signal)) await provider.cancelTask(taskId).catch(() => undefined);
       throwIfAborted(ctx.signal);
     }
-    const st = await provider.getTask(taskId);
+    let st: Awaited<ReturnType<AvatarProvider["getTask"]>>;
+    try {
+      st = await provider.getTask(taskId);
+    } catch (err) {
+      // The task keeps rendering at the provider while our network is down: keep asking, with a
+      // growing (capped) pause, until the deadline. The task id stays on the job either way.
+      if (!isTransientProviderError(err) || now() >= deadline) throw err;
+      failures++;
+      ctx.log.warn("avatar status check failed, will ask again", { taskId, failures, err: (err as Error).message });
+      await ctx.emit(0.1, `等待第 ${sceneIndex + 1} 頁人像產生（連線不穩，稍後再查）`).catch(() => undefined);
+      await sleep(Math.min(errorDelay, Math.max(0, deadline - now())), ctx.signal);
+      errorDelay = Math.min(errorDelay * 2, maxErrorBackoff);
+      continue;
+    }
+    errorDelay = intervalMs;
     if (st.status === "succeeded") return st;
     if (st.status === "failed") throw new NonRetryableJobError(`第 ${sceneIndex + 1} 頁：${st.error ?? "未知錯誤"}`);
     if (st.status === "cancelled") throw Object.assign(new Error("avatar task cancelled"), { name: "AbortError" });
+    if (now() >= deadline) {
+      throw new Error(`第 ${sceneIndex + 1} 頁的人像等候超過 ${Math.round(opts.deadlineMs / 60_000)} 分鐘仍未完成，稍後會繼續等同一個任務（不另收費）`);
+    }
     await ctx.emit(Math.min(0.95, 0.1 + (st.progress ?? 0) * 0.8), `等待第 ${sceneIndex + 1} 頁人像產生`);
-    await sleep(delay, ctx.signal);
+    await sleep(Math.min(delay, Math.max(0, deadline - now())), ctx.signal);
     delay = Math.min(delay * 1.5, Math.max(intervalMs, 30_000));
   }
 }
@@ -606,11 +743,40 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-async function download(url: string): Promise<Buffer> {
+async function download(url: string, signal?: AbortSignal, fetchImpl: typeof fetch = fetch): Promise<Buffer> {
   if (url.startsWith("file://")) return readFile(fileURLToPath(url));
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  // A stalled transfer must not hold the job forever.
+  const timeout = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+  const res = await fetchImpl(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
   return Buffer.from(await res.arrayBuffer());
+}
+
+const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+
+/**
+ * The finished clip is already paid for: a dropped connection or a gateway error while fetching it
+ * is tried again a few times (growing pauses) before the job fails; the job's retry then resumes
+ * the same task, which hands out a fresh link.
+ */
+export async function downloadWithRetry(
+  url: string,
+  signal?: AbortSignal,
+  opts: { attempts?: number; baseDelayMs?: number; fetchImpl?: typeof fetch } = {},
+): Promise<Buffer> {
+  const attempts = opts.attempts ?? 4;
+  const base = opts.baseDelayMs ?? 2000;
+  for (let i = 1; ; i++) {
+    try {
+      return await download(url, signal, opts.fetchImpl);
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      // 4xx (expired or forbidden link) will not get better by asking again.
+      const final = signal?.aborted || (typeof status === "number" && status < 500 && status !== 408 && status !== 429);
+      if (final || i >= attempts) throw err;
+      await new Promise<void>((r) => setTimeout(r, base * 2 ** (i - 1)));
+    }
+  }
 }
 
 function buildTimelineTracks(renderScenes: RenderScene[], scenesInOrder: Scene[]): Track[] {

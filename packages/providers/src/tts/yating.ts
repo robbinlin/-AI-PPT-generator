@@ -157,6 +157,7 @@ export class YatingTtsProvider implements TtsProvider {
     const res = await fetchJson<YatingResponse>(`${this.baseUrl}/v2/speeches/short`, {
       ...this.fetchOpts,
       method: "POST",
+      nonIdempotent: true, // billed per synthesis
       headers: { key: this.apiKey, "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify(buildYatingBody(text, req)),
       timeoutMs: this.fetchOpts.timeoutMs ?? 120_000,

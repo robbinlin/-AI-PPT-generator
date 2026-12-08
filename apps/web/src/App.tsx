@@ -3,6 +3,7 @@ import { createBrowserRouter, Outlet, RouterProvider } from "react-router";
 import { ApiProvider, resolveApiEnv, type ApiEnv } from "./api/context";
 import { errorMessage } from "./api/types";
 import { MockBanner } from "./components/MockBanner";
+import { useBlockStrayFileDrops } from "./hooks/useBlockStrayFileDrops";
 import { Toasts } from "./components/Toasts";
 import { Spinner } from "./components/ui/Misc";
 import { fmt, t } from "./i18n";
@@ -14,6 +15,7 @@ import { ProvidersPage } from "./pages/ProvidersPage";
 
 /** Banner, page and toasts around every route. */
 function Root() {
+  useBlockStrayFileDrops();
   return (
     <>
       <div className="flex h-full flex-col">

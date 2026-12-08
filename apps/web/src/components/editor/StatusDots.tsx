@@ -2,6 +2,7 @@ import { avatarInVideo } from "@lvs/shared";
 import type { DerivedStatus, ProjectSettings, Scene } from "@lvs/shared";
 import { fmt, t } from "../../i18n";
 import { friendlyJobError } from "../../lib/jobErrors";
+import { isProjectDone } from "../../lib/scenes";
 import { useEditor } from "../../store/editorStore";
 
 export const STATUS_FIELDS = ["script", "audio", "avatar", "subtitle"] as const;
@@ -90,8 +91,10 @@ export function statusSummary(
   active: readonly StatusField[] = STATUS_FIELDS,
   /** Who wrote the script: a hand-written one goes stale only when its slide changed. */
   scriptSource?: "ai" | "user" | "translation",
+  /** Fields whose absence is not worth a line (the video is exported without them, on purpose). */
+  optional: readonly StatusField[] = [],
 ): { text: string; tone: "error" | "warn" | "muted" } | null {
-  const fields = (status: DerivedStatus) => active.filter((f) => scene[f].status === status).map((f) => t.status[f]);
+  const fields = (status: DerivedStatus) => active.filter((f) => scene[f].status === status && !(status === "missing" && optional.includes(f))).map((f) => t.status[f]);
   const failed = fields("failed");
   if (failed.length) return { text: fmt(t.pageList.failed, { list: failed.join("、") }), tone: "error" };
   // A script from an older outline is optional to redo: say so calmly, not as 「需更新」.
@@ -109,7 +112,9 @@ export function StatusSummary({ scene }: { scene: Scene }) {
   const translating = useEditor((s) => !!s.detail?.activeJobs.some((j) => j.type === "translate_script"));
   const fields = useActiveFields(); // before any condition: hooks keep their order
   const source = useEditor((s) => s.detail?.scripts[scene.id]?.source);
-  const summary = translating && scene.script.status !== "ready" ? { text: t.pageList.translating, tone: "muted" as const } : statusSummary(scene, fields, source);
+  // Video exported and current: a page without a presenter was left that way on purpose.
+  const done = useEditor((s) => isProjectDone(s.detail));
+  const summary = translating && scene.script.status !== "ready" ? { text: t.pageList.translating, tone: "muted" as const } : statusSummary(scene, fields, source, done ? ["avatar"] : []);
   if (!summary) return null;
   const color = summary.tone === "error" ? "text-rose-300" : summary.tone === "warn" ? "text-amber-200" : "text-neutral-400";
   return <p className={`mt-1 text-xs leading-snug ${color}`}>{summary.text}</p>;

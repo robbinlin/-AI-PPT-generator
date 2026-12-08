@@ -27,8 +27,8 @@ body,
 
 body {
   margin: 0;
-  /* The editor lays out down to a 1024-px laptop screen (narrower columns, icon-only buttons). */
-  min-width: 1000px;
+  /* The editor lays out down to a ~900-px window (narrower columns, icon-only buttons). */
+  min-width: 900px;
   background: var(--color-neutral-950);
   color: var(--color-neutral-200);
   font-family: var(--font-sans);

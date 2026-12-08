@@ -64,6 +64,7 @@ export async function createTranslatedProject(
     }
   }
 
+  const scenePairs: Array<{ source: string; target: string }> = [];
   const row = await db.transaction(async (tx) => {
     const [p] = await tx
       .insert(projects)
@@ -115,8 +116,10 @@ export async function createTranslatedProject(
     for (const sc of srcScenes) {
       const slideId = slideIdMap.get(sc.slideId);
       if (!slideId) continue;
+      const id = randomUUID();
+      scenePairs.push({ source: sc.id, target: id });
       await tx.insert(scenes).values({
-        id: randomUUID(),
+        id,
         projectId,
         slideId,
         index: sc.index,
@@ -133,6 +136,6 @@ export async function createTranslatedProject(
     return p!;
   });
 
-  const job = await ctx.runner.enqueue(projectId, { type: "translate_script", sourceProjectId: sourceId, targetLanguage: language });
+  const job = await ctx.runner.enqueue(projectId, { type: "translate_script", sourceProjectId: sourceId, targetLanguage: language, scenePairs });
   return { project: toProject(row), job };
 }

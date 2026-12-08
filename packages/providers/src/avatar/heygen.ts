@@ -240,6 +240,8 @@ export class HeyGenAvatarProvider implements AvatarProvider {
       fetchJson<HeyGenGenerateResponse>(`${this.baseUrl}/v3/videos`, {
         ...this.fetchOpts,
         method: "POST",
+        // Each accepted POST is a paid video: never re-send one that may have arrived.
+        nonIdempotent: true,
         headers: this.headers(),
         body: JSON.stringify(body),
       });

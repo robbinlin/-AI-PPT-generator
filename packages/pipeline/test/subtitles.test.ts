@@ -93,6 +93,27 @@ describe("buildCues", () => {
     expect(cues[1]).toMatchObject({ startSec: 1.2, endSec: 1.8 });
     expect(cues[0]!.endSec).toBeLessThanOrEqual(cues[1]!.startSec);
   });
+  it("finds its place again after speech that differs for longer than the look-ahead (a formula read out)", () => {
+    // Subtitle shows「F=ma」; the voice says sixteen words for it. Later cues must still land on
+    // their own words, and the unmatched formula cue sits between its neighbours.
+    const spoken = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳".split("");
+    let t = 0;
+    const w = (text: string) => {
+      const x = { text, startSec: t, endSec: t + 0.25 };
+      t += 0.3;
+      return x;
+    };
+    const ts = [..."開始說明".split("").map(w), ...spoken.map(w), ..."這是牛頓定律".split("").map(w), ..."後面還有例子".split("").map(w)];
+    const at = (ch: string) => ts.find((x) => x.text === ch)!;
+    const cues = buildCues({ subtitleText: "開始說明。F=ma。這是牛頓定律。後面還有例子。", timestamps: ts, durationSec: t + 1, maxCharsPerLine: 20, language: "zh-TW" });
+    expect(cues.map((c) => c.text)).toEqual(["開始說明。", "F=ma。", "這是牛頓定律。", "後面還有例子。"]);
+    expect(cues[0]!.startSec).toBe(0);
+    expect(cues[2]!.startSec).toBeCloseTo(at("這").startSec, 3);
+    expect(cues[3]!.startSec).toBeCloseTo(at("後").startSec, 3);
+    // The formula fills the gap between the cues around it.
+    expect(cues[1]!.startSec).toBeGreaterThanOrEqual(cues[0]!.endSec);
+    expect(cues[1]!.endSec).toBeLessThanOrEqual(cues[2]!.startSec);
+  });
   it("keeps cues monotonic and within duration", () => {
     const cues = buildCues({ subtitleText: "A. B. C. D. E.", durationSec: 1, maxCharsPerLine: 20, language: "en", minCueSec: 0.4 });
     for (let i = 1; i < cues.length; i++) expect(cues[i]!.startSec).toBeGreaterThanOrEqual(cues[i - 1]!.endSec);

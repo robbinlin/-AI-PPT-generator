@@ -34,6 +34,8 @@ export function estimateWaitSec(type: EstimateType, estimate: CostEstimate, avat
       const made = Math.max(0, pages - (estimate.reusedSceneCount ?? 0));
       return avatarProviderId === "local" ? 20 + seconds * 3 : made * 90 + seconds * 6;
     }
+    case "generate_outline":
+      return 30;
     case "render_video":
       return 20 + seconds * 0.5;
     case "translate_script":
@@ -125,17 +127,27 @@ export function twdShort(amount: number, currency = "USD"): string {
   return twd < 1 ? "不到 NT$1" : `約 NT$${Math.round(twd).toLocaleString("zh-TW")}`;
 }
 
-/** Without an estimate (API error) avatars and forced reruns still must not start unasked. */
+/**
+ * Without an estimate (network/API error) no estimated job starts unasked: a price that could
+ * not be worked out is not a small price.
+ */
 export function needsConfirmWithoutEstimate(req: EnqueueJobRequest): boolean {
-  return req.type === "generate_avatar" || isForced(req);
+  return ESTIMATED_TYPES.has(req.type);
 }
 
-export function unknownEstimateContent(type: EstimateType, avatarProviderId?: string) {
+export function unknownEstimateContent(type: EstimateType, avatarProviderId?: string, loss?: AvatarLoss) {
   const price = type === "generate_avatar" && avatarProviderId === "heygen" ? t.paid.unknownHeygen : t.paid.unknownGeneric;
   return {
     title: fmt(t.paid.title, { job: t.jobs.types[type] }),
-    lines: [t.paid.unknown, price],
+    lines: [
+      t.paid.unknown,
+      price,
+      ...(loss && loss.pages > 0
+        ? [fmt(t.paid.avatarLoss, { n: loss.pages, cost: loss.redo && loss.redo.total > 0 ? fmt(t.paid.avatarLossCost, { cost: twdShort(loss.redo.total, loss.redo.currency) }) : "" })]
+        : []),
+    ],
     note: t.paid.unknownNote,
     confirmLabel: t.paid.startAnyway,
+    ...(loss && loss.pages > 0 ? { danger: true } : {}),
   };
 }

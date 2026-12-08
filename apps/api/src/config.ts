@@ -76,6 +76,11 @@ const EnvSchema = z.object({
     .default(true),
   /** Polling cadence for external avatar tasks. */
   AVATAR_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
+  /**
+   * How long one attempt waits for an avatar task before giving up (the job's retry resumes the
+   * same task). Network blips while waiting are ridden through until then.
+   */
+  AVATAR_POLL_DEADLINE_MS: z.coerce.number().int().positive().default(3 * 3600 * 1000),
   /** Lifetime of the signed audio URL handed to avatar providers (they queue for a while). */
   AVATAR_AUDIO_URL_TTL_SEC: z.coerce.number().int().positive().default(6 * 3600),
 });

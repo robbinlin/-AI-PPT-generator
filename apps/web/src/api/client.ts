@@ -35,6 +35,7 @@ import {
   VoiceSchema,
   type ApiClient,
   type AvatarOption,
+  type ConnectionState,
   type AssetUrlResponse as AssetUrl,
   type EstimateOptions,
   type EstimateType,
@@ -512,20 +513,7 @@ export class HttpApiClient implements ApiClient {
 
   // ---------------------------------------------------------------- events
 
-  subscribe(projectId: string, listener: ProjectEventListener, onConnection?: (state: "open" | "lost") => void): () => void {
-    const source = new EventSource(
-      this.url(`/projects/${enc(projectId)}/events`),
-    );
-    // EventSource reconnects by itself; tell the editor so it can say so and reload afterwards.
-    let lost = false;
-    source.onerror = () => {
-      if (!lost) onConnection?.("lost");
-      lost = true;
-    };
-    source.onopen = () => {
-      if (lost) onConnection?.("open");
-      lost = false;
-    };
+  subscribe(projectId: string, listener: ProjectEventListener, onConnection?: (state: ConnectionState) => void): () => void {
     const handle = (ev: MessageEvent<string>) => {
       let data: unknown;
       try {
@@ -546,11 +534,52 @@ export class HttpApiClient implements ApiClient {
       else
         console.warn("Ignoring malformed project event", parsed.error.issues);
     };
-    for (const kind of EVENT_KINDS) source.addEventListener(kind, handle);
-    source.onmessage = handle;
-    return () => source.close();
+
+    // EventSource reconnects by itself after a dropped connection, but gives up for good (CLOSED)
+    // when the server answers with an error status (e.g. while it restarts): then make a new one,
+    // waiting longer each time. After a few failures say so ("failed"), and keep trying.
+    let source: EventSource | undefined;
+    let closed = false;
+    let lost = false;
+    let failures = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const open = () => {
+      if (closed) return;
+      const es = new EventSource(this.url(`/projects/${enc(projectId)}/events`));
+      source = es;
+      es.onerror = () => {
+        if (closed) return;
+        if (!lost) onConnection?.("lost");
+        lost = true;
+        // Counted whether the browser retries by itself (CONNECTING) or gave up (CLOSED).
+        failures += 1;
+        if (failures === SSE_FAILED_AFTER) onConnection?.("failed");
+        if (es.readyState !== EventSource.CLOSED) return;
+        es.close();
+        const delay = SSE_RETRY_MS[Math.min(failures - 1, SSE_RETRY_MS.length - 1)]!;
+        timer = setTimeout(open, delay);
+      };
+      es.onopen = () => {
+        failures = 0;
+        if (lost) onConnection?.("open");
+        lost = false;
+      };
+      for (const kind of EVENT_KINDS) es.addEventListener(kind, handle);
+      es.onmessage = handle;
+    };
+    open();
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+      source?.close();
+    };
   }
 }
+
+/** Waits before making a new event stream after the browser gave up on one. */
+export const SSE_RETRY_MS = [1000, 2000, 4000, 8000, 15000, 30000];
+/** Failed attempts in a row after which the editor suggests reloading the page. */
+export const SSE_FAILED_AFTER = 5;
 
 async function toApiError(res: Response): Promise<ApiRequestError> {
   let body: unknown;

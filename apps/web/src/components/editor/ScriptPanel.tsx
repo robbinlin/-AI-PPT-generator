@@ -5,7 +5,7 @@ import { AlertTriangle, ChevronRight, Redo2, Undo2, Volume2, VolumeX, WandSparkl
 import type { EditorActions } from "../../hooks/useEditorActions";
 import { fmt, t } from "../../i18n";
 import { twdShort } from "../../lib/paidJobs";
-import { countChars, estimateSpeechSeconds } from "../../lib/scenes";
+import { countChars, estimateSpeechSeconds, isProjectDone } from "../../lib/scenes";
 import { currentScript, useEditor, type SaveState } from "../../store/editorStore";
 import { toast } from "../../store/toastStore";
 import { Button, IconButton } from "../ui/Button";
@@ -92,10 +92,22 @@ export function ScriptPanel({ actions }: ScriptPanelProps) {
   const hidden = detail.slides.find((sl) => sl.id === scene.slideId)?.hidden ?? false;
   const audioNeeds = !hidden && !scene.muted && !!revision && (needs(scene.audio) || scene.audio.status === "missing");
   const avatarOn = avatarInVideo(settings.avatar);
-  const avatarNeeds = !hidden && avatarOn && !scene.muted && !!revision && (needs(scene.avatar) || scene.avatar.status === "missing");
+  // Video exported and current: a page without a presenter was left that way on purpose (no to-do).
+  const projectDone = isProjectDone(detail);
+  const avatarNeeds = !hidden && avatarOn && !scene.muted && !!revision && (needs(scene.avatar) || (scene.avatar.status === "missing" && !projectDone));
   const busy = (type: string) => detail.activeJobs.some((j) => j.type === type);
   // A finished paid avatar is lip-synced to this exact text: say so before the first keystroke
   // (paidAvatarReady above).
+  // A paid speech or presenter job that will (or may) process this page is running: an edit now
+  // means paying for this page again. Warned, not locked (the job takes the latest saved text).
+  const paidJob = detail.activeJobs.find((j) => {
+    if (j.type !== "synthesize_speech" && j.type !== "generate_avatar") return false;
+    const p = j.payload as { sceneIds?: string[]; force?: boolean };
+    if (p.sceneIds?.length) return p.sceneIds.includes(scene.id);
+    if (hidden || scene.muted) return false;
+    const field = j.type === "synthesize_speech" ? scene.audio : scene.avatar;
+    return !!p.force || field.status !== "ready";
+  });
   const redoCost = serverRedo
     ? twdShort(serverRedo.total, serverRedo.currency)
     : twdShort((scene.durationSec ?? seconds) * HEYGEN_USD_PER_SEC[settings.avatar.avatarSource === "video" ? "video" : "photo"]);
@@ -181,10 +193,10 @@ export function ScriptPanel({ actions }: ScriptPanelProps) {
         </div>
       </div>
 
-      {paidAvatarReady && (focused || hasDraft) && (
+      {(paidAvatarReady || paidJob) && (focused || hasDraft) && (
         <p className="flex items-start gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-100" role="note" data-testid="edit-warning">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          {fmt(t.script.editWarnAvatar, { cost: redoCost })}
+          {paidJob ? fmt(t.script.editWarnJob, { job: t.jobs.types[paidJob.type] }) : fmt(t.script.editWarnAvatar, { cost: redoCost })}
         </p>
       )}
 
@@ -285,7 +297,7 @@ export function ScriptPanel({ actions }: ScriptPanelProps) {
           </button>
         </p>
       )}
-      <DerivedTexts revision={revision} pending={hasDraft} onSaveSubtitle={(text) => (revision ? actions.saveSubtitle(scene.id, revision, text) : Promise.resolve(false))} />
+      <DerivedTexts sceneId={scene.id} revision={revision} pending={hasDraft} onSaveSubtitle={(text) => (revision ? actions.saveSubtitle(scene.id, revision, text) : Promise.resolve(false))} />
     </div>
   );
 }
@@ -315,35 +327,40 @@ function SaveIndicator({ state, hasDraft, onRetry }: { state: SaveState | undefi
 }
 
 function DerivedTexts({
+  sceneId,
   revision,
   pending,
   onSaveSubtitle,
 }: {
+  sceneId: string;
   revision: ScriptRevision | undefined;
   pending: boolean;
   onSaveSubtitle: (text: string) => Promise<boolean>;
 }) {
+  // A correction in progress (kept in the store, e.g. from before a page change) opens the section.
+  const hasSubtitleDraft = useEditor((s) => s.subtitleDrafts[sceneId] !== undefined);
   const [open, setOpen] = useState(false);
+  const shown = open || hasSubtitleDraft;
   return (
     <div className="rounded-md border border-neutral-800">
       <button
         type="button"
-        aria-expanded={open}
+        aria-expanded={shown}
         className="flex w-full items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-neutral-300 hover:text-neutral-100"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setOpen(!shown)}
       >
-        <ChevronRight className={`size-3.5 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+        <ChevronRight className={`size-3.5 transition-transform ${shown ? "rotate-90" : ""}`} aria-hidden />
         {t.script.derived}
         {pending && <span className="ml-auto font-normal text-neutral-400">{t.script.derivedPending}</span>}
       </button>
-      {open && (
+      {shown && (
         <div className="flex max-h-80 flex-col gap-3 overflow-y-auto border-t border-neutral-800 px-2.5 py-2">
           <ReadOnlyText label={t.script.pronunciation} text={revision?.pronunciationText} />
           <button type="button" className="self-start text-xs text-accent-300 hover:underline" onClick={() => openEditorTab("outline")} data-testid="fix-reading">
             {t.script.fixReading}
           </button>
           {revision ? (
-            <SubtitleEditor key={revision.id} revision={revision} locked={pending} onSave={onSaveSubtitle} />
+            <SubtitleEditor sceneId={sceneId} revision={revision} locked={pending} onSave={onSaveSubtitle} />
           ) : (
             <ReadOnlyText label={t.script.subtitle} text={undefined} />
           )}
@@ -353,15 +370,23 @@ function DerivedTexts({
   );
 }
 
-/** 字幕文本 can be corrected on its own (typos on screen); the narration stays as it is. */
-function SubtitleEditor({ revision, locked, onSave }: { revision: ScriptRevision; locked: boolean; onSave: (text: string) => Promise<boolean> }) {
-  const [text, setText] = useState(revision.subtitleText);
+/**
+ * 字幕文字 can be corrected on its own (typos on screen); the narration stays as it is. The
+ * correction lives in the store until saved or cancelled: changing page or tab keeps it, a new
+ * revision of the page keeps it (with a note), and leaving the editor asks first.
+ */
+export function SubtitleEditor({ sceneId, revision, locked, onSave }: { sceneId: string; revision: ScriptRevision; locked: boolean; onSave: (text: string) => Promise<boolean> }) {
+  const draft = useEditor((s) => s.subtitleDrafts[sceneId]);
+  const editSubtitle = useEditor((s) => s.editSubtitle);
   const [saving, setSaving] = useState(false);
+  const text = draft?.text ?? revision.subtitleText;
   const changed = text !== revision.subtitleText;
+  const setText = (next: string) => editSubtitle(sceneId, next === revision.subtitleText ? null : { text: next, baseRevisionId: draft?.baseRevisionId ?? revision.id });
   const save = async () => {
     setSaving(true);
-    await onSave(text);
+    const ok = await onSave(text);
     setSaving(false);
+    if (ok) editSubtitle(sceneId, null);
   };
   return (
     <div>
@@ -375,12 +400,17 @@ function SubtitleEditor({ revision, locked, onSave }: { revision: ScriptRevision
         data-testid="subtitle-text"
       />
       <p className="mt-1 text-xs text-neutral-400">{locked ? t.script.subtitleLocked : t.script.subtitleHint}</p>
+      {changed && draft && draft.baseRevisionId !== revision.id && (
+        <p className="mt-1 text-xs text-amber-300" data-testid="subtitle-rebased">
+          {t.script.subtitleRebased}
+        </p>
+      )}
       {changed && !locked && (
         <div className="mt-1.5 flex gap-1.5">
           <Button size="sm" variant="primary" disabled={saving || !text.trim()} onClick={() => void save()} data-testid="save-subtitle">
             {saving ? t.script.saving : t.script.saveSubtitle}
           </Button>
-          <Button size="sm" disabled={saving} onClick={() => setText(revision.subtitleText)}>
+          <Button size="sm" disabled={saving} onClick={() => editSubtitle(sceneId, null)}>
             {t.common.cancel}
           </Button>
         </div>

@@ -2,6 +2,8 @@ import type { ProjectDetail } from "@lvs/shared";
 import { fmt, t } from "../i18n";
 import { confirmAction } from "../store/confirmStore";
 import { toast } from "../store/toastStore";
+import { editorStore } from "../store/editorStore";
+import { validateUpload, type EditorActions } from "../hooks/useEditorActions";
 
 const BLOCKING = new Set(["generate_script", "synthesize_speech", "generate_avatar", "translate_script", "render_video", "parse_document"]);
 import { avatarInVideo } from "@lvs/shared";
@@ -33,4 +35,20 @@ export function confirmReplaceSource(detail: ProjectDetail | null | undefined): 
     confirmLabel: t.upload.replaceAction,
     danger: true,
   });
+}
+
+/** A deck dropped on the editor: refused early if it can't be used, else asked about like 替換簡報. */
+export async function dropDeck(file: File, actions: Pick<EditorActions, "upload">): Promise<void> {
+  const invalid = validateUpload(file);
+  if (invalid) {
+    toast(invalid, "error");
+    return;
+  }
+  const { detail, upload } = editorStore.getState();
+  if (upload.progress !== null) {
+    toast(t.upload.uploadingBusy, "info");
+    return;
+  }
+  if (!(await confirmReplaceSource(detail))) return;
+  await actions.upload(file);
 }

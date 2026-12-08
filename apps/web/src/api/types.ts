@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { t } from "../i18n";
+import { fmt, t } from "../i18n";
 import { friendlyJobError } from "../lib/jobErrors";
 import {
   Job,
@@ -83,7 +83,9 @@ export const ProjectSummary = Project.extend({
 });
 export type ProjectSummary = z.infer<typeof ProjectSummary>;
 
-export type EstimateType = "generate_script" | "synthesize_speech" | "generate_avatar" | "render_video" | "translate_script";
+export type ConnectionState = "open" | "lost" | "failed";
+
+export type EstimateType = "generate_outline" | "generate_script" | "synthesize_speech" | "generate_avatar" | "render_video" | "translate_script";
 /** `pending` (default): only pages the job would actually process; `all`: a forced regeneration. */
 export interface EstimateOptions {
   scope?: "pending" | "all";
@@ -148,8 +150,11 @@ export interface ApiClient {
   getAssetUrl(projectId: string, assetId: string): Promise<AssetUrlResponse>;
 
   /** Server-sent project events. Returns an unsubscribe function. */
-  /** `onConnection` reports the live stream dropping ("lost") and coming back ("open"). */
-  subscribe(projectId: string, listener: ProjectEventListener, onConnection?: (state: "open" | "lost") => void): () => void;
+  /**
+   * `onConnection` reports the live stream dropping ("lost"), still failing after several tries
+   * ("failed": the editor suggests reloading; it keeps trying) and coming back ("open").
+   */
+  subscribe(projectId: string, listener: ProjectEventListener, onConnection?: (state: ConnectionState) => void): () => void;
 }
 
 export class ApiRequestError extends Error {
@@ -170,6 +175,12 @@ export class ApiRequestError extends Error {
  * plain zh-TW sentence by error code, so no raw technical text reaches a toast.
  */
 export function errorMessage(err: unknown): string {
+  // A reply that doesn't have the expected shape: a version mismatch between page and server,
+  // not something the user did. The detail is for whoever maintains it (browser console).
+  if (err instanceof z.ZodError || (err instanceof Error && err.name === "ZodError")) {
+    console.warn("[api] unexpected response shape", err);
+    return t.apiErrors.badResponse;
+  }
   const message = err instanceof Error ? err.message : String(err);
   if (/[\u3400-\u9fff]/.test(message)) return message;
   const code = err instanceof ApiRequestError ? err.code : undefined;
@@ -182,5 +193,13 @@ export function errorMessage(err: unknown): string {
   if (code === "bad_request" || code === "validation_error" || status === 400 || status === 413) return t.apiErrors.badRequest;
   if (code === "upstream" || status === 502) return friendlyJobError(message) ?? t.apiErrors.upstream;
   if (status !== undefined && status >= 500) return t.apiErrors.internal;
+  // An HTTP error without the API's error body (「409 Conflict」 from a proxy or an older server):
+  // a plain sentence by status; the raw status line goes to the console.
+  if (code === "http_error" && status !== undefined) {
+    console.warn(`[api] HTTP ${message} without an error body`);
+    if (status === 409) return t.apiErrors.conflict;
+    if (status === 401 || status === 403) return t.apiErrors.forbidden;
+    return fmt(t.apiErrors.http, { status });
+  }
   return friendlyJobError(message) ?? message;
 }

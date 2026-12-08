@@ -4,7 +4,7 @@ import type { Asset, CostEstimate, Job } from "@lvs/shared";
 import { AlertTriangle, Download, FileText, Film, Subtitles } from "lucide-react";
 import { useApi, useAssetUrl } from "../../api/context";
 import type { EditorActions } from "../../hooks/useEditorActions";
-import { usePendingEstimate } from "../../hooks/usePendingEstimate";
+import { usePendingEstimateState } from "../../hooks/usePendingEstimate";
 import { fmt, t } from "../../i18n";
 import { DOWNLOADED_EVENT, markDownloaded, wasDownloaded } from "../../lib/autoExport";
 import { canChooseSaveLocation, formatBytes, formatRelativeTime, formatWait, type saveFileAs } from "../../lib/format";
@@ -175,13 +175,17 @@ function ExportPanel({ actions, onDone }: { actions: Pick<EditorActions, "enqueu
     detail && avatarInVideo(detail.project.settings.avatar)
       ? scenes.filter((s) => s.avatar.status !== "ready").map((s) => s.index + 1)
       : [];
-  const speechCost = usePendingEstimate(detail?.project.id, audioNotReady.length > 0 ? "synthesize_speech" : undefined);
+  const speech = usePendingEstimateState(detail?.project.id, audioNotReady.length > 0 ? "synthesize_speech" : undefined);
   // The avatar job also makes any missing narration first, so its estimate covers both.
-  const avatarCost = usePendingEstimate(detail?.project.id, avatarNotReady.length > 0 ? "generate_avatar" : undefined);
+  const avatar = usePendingEstimateState(detail?.project.id, avatarNotReady.length > 0 ? "generate_avatar" : undefined);
+  const speechCost = speech.value;
+  const avatarCost = avatar.value;
   if (!detail) return null;
 
   const videoOutdated =
     !!video && !isVideoCurrent(detail.currentRenderHashes, video);
+  /** The latest export matches the project: the work is done (see lib/scenes isProjectDone). */
+  const videoDone = !!video && !videoOutdated;
   const baseName = detail.project.name.replace(/[\\/:*?"<>|]+/g, "_");
   const renderRequest = {
     type: "render_video" as const,
@@ -216,7 +220,9 @@ function ExportPanel({ actions, onDone }: { actions: Pick<EditorActions, "enqueu
       mime: format === "md" ? "text/markdown" : "text/plain",
     });
 
-  const costLabel = (e: CostEstimate | undefined) => (e ? twdShort(e.total, e.currency) : "…");
+  // 「…」 while the price loads (the button waits for it); 「價格未知」 when it could not be worked
+  // out (the button then asks first, saying so).
+  const costLabel = (e: CostEstimate | undefined, settled: boolean) => (e ? twdShort(e.total, e.currency) : settled ? t.export.costUnknown : "…");
 
   const item =
     "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-neutral-200 hover:bg-neutral-800 disabled:opacity-40 disabled:hover:bg-transparent";
@@ -307,30 +313,30 @@ function ExportPanel({ actions, onDone }: { actions: Pick<EditorActions, "enqueu
             {preflightNote(
               [
                 t.export.preflightBoth,
-                fmt(t.export.preflightBothAudio, { pages: pageRanges(audioNotReady), cost: costLabel(speechCost) }),
-                fmt(t.export.preflightBothAvatar, { pages: pageRanges(avatarNotReady), cost: costLabel(avatarCost) }),
+                fmt(t.export.preflightBothAudio, { pages: pageRanges(audioNotReady), cost: costLabel(speechCost, speech.settled) }),
+                fmt(t.export.preflightBothAvatar, { pages: pageRanges(avatarNotReady), cost: costLabel(avatarCost, avatar.settled) }),
               ].join("\n"),
             )}
-            <Button variant="primary" size="sm" className="w-full" onClick={() => void makeThenExport("generate_avatar")} data-testid="fix-all">
-              {fmt(t.export.fixAllThenExport, { cost: costLabel(avatarCost) })}
+            <Button variant="primary" size="sm" className="w-full" disabled={!avatar.settled} onClick={() => void makeThenExport("generate_avatar")} data-testid="fix-all">
+              {fmt(t.export.fixAllThenExport, { cost: costLabel(avatarCost, avatar.settled) })}
             </Button>
-            <Button size="sm" className="w-full" onClick={() => void makeThenExport("synthesize_speech")} data-testid="fix-audio">
-              {fmt(t.export.fixAudioOnlyThenExport, { cost: costLabel(speechCost), these: avatarNotReady.length === 1 ? t.export.thisPage : t.export.thesePages })}
+            <Button size="sm" className="w-full" disabled={!speech.settled} onClick={() => void makeThenExport("synthesize_speech")} data-testid="fix-audio">
+              {fmt(t.export.fixAudioOnlyThenExport, { cost: costLabel(speechCost, speech.settled), these: avatarNotReady.length === 1 ? t.export.thisPage : t.export.thesePages })}
             </Button>
           </div>
         ) : audioNotReady.length > 0 ? (
           <div className="flex flex-col gap-2" data-testid="export-preflight">
             {preflightNote(fmt(t.export.preflightAudio, { pages: pageRanges(audioNotReady) }))}
-            <Button variant="primary" size="sm" className="w-full" onClick={() => void makeThenExport("synthesize_speech")} data-testid="fix-audio">
-              {fmt(t.export.fixAudioThenExport, { cost: costLabel(speechCost) })}
+            <Button variant="primary" size="sm" className="w-full" disabled={!speech.settled} onClick={() => void makeThenExport("synthesize_speech")} data-testid="fix-audio">
+              {fmt(t.export.fixAudioThenExport, { cost: costLabel(speechCost, speech.settled) })}
             </Button>
           </div>
-        ) : avatarNotReady.length > 0 ? (
+        ) : avatarNotReady.length > 0 && !videoDone ? (
           <div className="flex flex-col gap-2" data-testid="export-preflight">
             {preflightNote(fmt(t.export.preflightAvatar, { pages: pageRanges(avatarNotReady), these: avatarNotReady.length === 1 ? t.export.thisPage : t.export.thesePages }))}
             <div className="flex gap-2">
-              <Button variant="primary" size="sm" className="flex-1" onClick={() => void makeThenExport("generate_avatar")} data-testid="fix-avatar">
-                {fmt(t.export.fixAvatarThenExport, { cost: costLabel(avatarCost) })}
+              <Button variant="primary" size="sm" className="flex-1" disabled={!avatar.settled} onClick={() => void makeThenExport("generate_avatar")} data-testid="fix-avatar">
+                {fmt(t.export.fixAvatarThenExport, { cost: costLabel(avatarCost, avatar.settled) })}
               </Button>
               <Button size="sm" className="flex-1" onClick={() => void render()}>
                 {t.export.exportAnyway}
@@ -340,9 +346,15 @@ function ExportPanel({ actions, onDone }: { actions: Pick<EditorActions, "enqueu
         ) : (
           // A current video is done: downloading it is the main action, exporting again the side one.
           <>
-            <Button variant={video && !videoOutdated ? "secondary" : "primary"} size="sm" className="w-full" onClick={() => void render()} data-testid="start-export">
-              {video && !videoOutdated ? t.export.reexport : t.export.start}
+            <Button variant={videoDone ? "secondary" : "primary"} size="sm" className="w-full" onClick={() => void render()} data-testid="start-export">
+              {videoDone ? t.export.reexport : t.export.start}
             </Button>
+            {/* Exported without presenters on some pages, on purpose: that is a finished video, not a to-do. */}
+            {videoDone && avatarNotReady.length > 0 && (
+              <p className="mt-1 text-xs text-neutral-400" data-testid="export-avatar-optional">
+                {fmt(t.export.avatarOptional, { pages: pageRanges(avatarNotReady) })}
+              </p>
+            )}
             {/* How long the free local export takes, before it starts. */}
             <p className="mt-1 text-center text-xs text-neutral-400" data-testid="export-wait">
               {fmt(t.export.waitEstimate, { wait: formatWait(estimateWaitSec("render_video", { seconds: detail.totalDurationSec, sceneCount: visibleScenes(detail).length } as CostEstimate) * (preset === "preview_540p" ? 0.5 : 1)) })}

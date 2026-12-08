@@ -23,6 +23,11 @@ export interface RunnerDeps {
   /** Backoff base in ms; retry n waits base * 2^(n-1). Tests shrink this. */
   backoffBaseMs?: number;
   logger?: { info(o: unknown, m?: string): void; warn(o: unknown, m?: string): void; error(o: unknown, m?: string): void };
+  /**
+   * Stops the provider task a job holds when it is cancelled while not running (waiting to retry):
+   * nothing else would, and the vendor would keep rendering (and billing) it.
+   */
+  cancelProviderTask?: (job: JobRow) => Promise<void>;
 }
 
 export interface EnqueueOptions {
@@ -169,6 +174,11 @@ export class JobRunner {
       return existing ? toJob(existing) : null;
     }
     const job = toJob(row);
+    if (row.providerTaskId && this.deps.cancelProviderTask) {
+      await this.deps.cancelProviderTask(row).catch((err: unknown) =>
+        this.deps.logger?.warn({ jobId, err: (err as Error).message }, "could not cancel the provider task of a stopped job"),
+      );
+    }
     // A deck stopped while still waiting: the handler never ran, so mark the document here too
     // (else the editor would show 「正在解析」 forever).
     if (job.type === "parse_document") {

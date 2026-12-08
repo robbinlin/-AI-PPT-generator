@@ -27,8 +27,27 @@ def soffice_version(binary: str) -> str:
         return "soffice"
 
 
+# Impress's PDF export leaves hidden slides out unless told otherwise; the page images are paired
+# with the slides one to one, so they must all be there. JSON filter options need LibreOffice 7.4+.
+PDF_WITH_HIDDEN_SLIDES = 'pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}'
+
+
+def soffice_deck_to_pdf(src: Path, out_dir: Path, timeout: float = 300) -> Path:
+    """Render a PPTX to PDF with LibreOffice, hidden slides included when this version can.
+
+    An older LibreOffice that rejects the filter options gets the plain export; the caller then
+    compares page and slide counts (hidden slides missing) instead of pairing them by position.
+    """
+    try:
+        return soffice_convert(src, out_dir, PDF_WITH_HIDDEN_SLIDES, timeout)
+    except ConvertError as exc:
+        if "timed out" in str(exc) or "not found" in str(exc):
+            raise
+        return soffice_convert(src, out_dir, "pdf", timeout)
+
+
 def soffice_convert(src: Path, out_dir: Path, target: str, timeout: float = 300) -> Path:
-    """Convert `src` to `target` ("pdf" or "pptx") inside `out_dir`; returns the output path."""
+    """Convert `src` to `target` ("pdf" or "pptx", optionally with `:filter:options`) inside `out_dir`; returns the output path."""
     binary = soffice_binary()
     if binary is None:
         raise ConvertError("soffice not found (set SOFFICE_BIN)")
@@ -36,7 +55,8 @@ def soffice_convert(src: Path, out_dir: Path, target: str, timeout: float = 300)
     with tempfile.TemporaryDirectory(prefix="lvs-soffice-") as profile:
         cmd = [
             binary,
-            f"-env:UserInstallation=file://{profile}",
+            # A proper file URI: on Windows "file://C:\..." is rejected and soffice exits 1 with no output.
+            f"-env:UserInstallation={Path(profile).as_uri()}",
             "--headless",
             "--norestore",
             "--nologo",
@@ -52,7 +72,7 @@ def soffice_convert(src: Path, out_dir: Path, target: str, timeout: float = 300)
             raise ConvertError(f"soffice timed out after {timeout}s") from exc
         except OSError as exc:
             raise ConvertError(f"soffice failed to start: {exc}") from exc
-    expected = out_dir / f"{src.stem}.{target}"
+    expected = out_dir / f"{src.stem}.{target.split(':', 1)[0]}"
     if proc.returncode != 0 or not expected.exists():
         detail = (proc.stderr or proc.stdout).strip()[-500:]
         raise ConvertError(f"soffice conversion to {target} failed (rc={proc.returncode}): {detail}")

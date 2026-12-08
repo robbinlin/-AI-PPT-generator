@@ -5,6 +5,7 @@ import { errorMessage } from "../api/types";
 import { fmt, t } from "../i18n";
 import { formatTwdFirst } from "../lib/format";
 import { confirmAction } from "../store/confirmStore";
+import { editorStore } from "../store/editorStore";
 import { toast } from "../store/toastStore";
 
 /** An English project translates into Chinese, anything else into English. */
@@ -25,6 +26,13 @@ export function useTranslateProject(): (project: { id: string; name: string; set
   const api = useApi();
   const navigate = useNavigate();
   return async (project) => {
+    // The copy is translated from the saved scripts: an edit still unsaved in the open editor
+    // would be missing from it (and from the paid translation).
+    const open = editorStore.getState();
+    if (open.detail?.project.id === project.id && Object.keys(open.drafts).length) {
+      toast(t.translate.unsavedFirst, "info");
+      return;
+    }
     const target = translationTarget(project.settings.language);
     const lang = t.translate.langName[target];
     let estimate: CostEstimate | undefined;

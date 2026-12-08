@@ -333,6 +333,7 @@ export class HeyGenTtsProvider implements TtsProvider {
     const res = await fetchJson<HeyGenSpeechResponse>(`${this.baseUrl}${path}`, {
       ...this.fetchOpts,
       method: "POST",
+      nonIdempotent: true, // billed per synthesis
       headers: this.headers(),
       body: JSON.stringify(body),
       timeoutMs: this.fetchOpts.timeoutMs ?? 180_000,

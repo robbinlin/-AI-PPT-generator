@@ -10,6 +10,7 @@ import { fmt, t } from "../../i18n";
 import { confirmReplaceSource } from "../../lib/replaceSource";
 import { formatDuration, formatTwdFirst } from "../../lib/format";
 import { estimateLines, twdShort } from "../../lib/paidJobs";
+import { isProjectDone } from "../../lib/scenes";
 import { visibleScenes } from "../../lib/settingsImpact";
 import { buildTimeline } from "../../lib/timelineModel";
 import { useEditor } from "../../store/editorStore";
@@ -45,7 +46,10 @@ export function EditorHeader({ actions, onOpenJobs }: EditorHeaderProps) {
     () => (detail ? detail.scenes.filter((s) => !detail.slides.find((sl) => sl.id === s.slideId)?.hidden && (s.script.status === "missing" || s.script.status === "failed")).map((s) => s.id) : []),
     [detail],
   );
-  const estimate = useCostEstimate(detail?.project.id, avatarEnabled, revision, missingScripts);
+  // A current exported video is a finished project: no 「做完剩下的頁面」 price pushing more paid
+  // work (pages without a presenter were left out on purpose). 批次產生 still offers to fill them.
+  const done = isProjectDone(detail);
+  const estimate = useCostEstimate(done ? undefined : detail?.project.id, avatarEnabled, revision, missingScripts);
 
   if (!detail) return null;
   const { project, sourceDocument } = detail;
@@ -62,8 +66,8 @@ export function EditorHeader({ actions, onOpenJobs }: EditorHeaderProps) {
   };
 
   return (
-    <header tabIndex={-1} data-editor-start aria-label={project.name} className="flex h-14 shrink-0 items-center gap-3 border-b border-neutral-800 bg-neutral-900 px-3 outline-none">
-      <div className="flex min-w-0 flex-1 items-center gap-3">
+    <header tabIndex={-1} data-editor-start aria-label={project.name} className="flex h-14 shrink-0 items-center gap-2 border-b border-neutral-800 bg-neutral-900 px-2 outline-none min-[1100px]:gap-3 min-[1100px]:px-3">
+      <div className="flex min-w-0 flex-1 items-center gap-2 min-[1100px]:gap-3">
         <Link
           to="/"
           aria-label={t.editor.projects}
@@ -81,7 +85,7 @@ export function EditorHeader({ actions, onOpenJobs }: EditorHeaderProps) {
             {sourceDocument?.filename ?? t.editor.noSource}
           </span>
         </div>
-        <div className="flex shrink-0 items-center gap-2 pl-2">
+        <div className="flex min-w-0 shrink items-center gap-2 pl-1 min-[1100px]:pl-2">
           {/* Before the deck is parsed there is nothing to time or price (「全部最新」 would be wrong). */}
           {hasSlides && <span className="hidden min-[1200px]:contents">
             <Badge>
@@ -89,7 +93,12 @@ export function EditorHeader({ actions, onOpenJobs }: EditorHeaderProps) {
               {durationLabel}
             </Badge>
           </span>}
-          {hasSlides && estimate && visibleScenes(detail).length > 0 && <CostBadge estimate={estimate} />}
+          {hasSlides && done && (
+            <Badge tone="success" title={t.editor.videoDoneHint}>
+              {t.editor.videoDone}
+            </Badge>
+          )}
+          {hasSlides && !done && estimate && visibleScenes(detail).length > 0 && <CostBadge estimate={estimate} />}
         </div>
       </div>
 
@@ -103,7 +112,7 @@ export function EditorHeader({ actions, onOpenJobs }: EditorHeaderProps) {
           </Button>
         )}
         <ExportMenu actions={actions} disabled={!hasSlides} />
-        {/* Error help points here (「右上角『進階設定』」), so the editor offers it too. */}
+        {/* Error help points here (「右上角『服務金鑰』」), so the editor offers it too. */}
         <Link
           to="/settings/providers"
           aria-label={t.app.navProviders}
@@ -167,7 +176,7 @@ function ProjectName({ name, onRename }: { name: string; onRename: (name: string
     <button
       type="button"
       title={t.editor.renameHint}
-      className="max-w-36 truncate rounded px-1.5 py-0.5 text-left text-sm font-semibold text-neutral-100 hover:bg-neutral-800 min-[1360px]:max-w-72"
+      className="max-w-28 truncate rounded px-1.5 py-0.5 text-left text-sm font-semibold text-neutral-100 hover:bg-neutral-800 min-[1100px]:max-w-36 min-[1360px]:max-w-72"
       onClick={() => {
         setValue(name);
         setEditing(true);
@@ -200,16 +209,17 @@ function CostBadge({ estimate }: { estimate: CombinedEstimate }) {
   if (pending.length === 0) return <Badge tone="success">{t.editor.estimateNone}</Badge>;
   const label = estimate.total > 0 ? fmt(t.editor.estimate, { cost: twdShort(estimate.total, estimate.currency) }) : t.editor.estimateFree;
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative min-w-0">
       <button
         type="button"
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1 rounded-md border border-accent-500/30 bg-accent-500/15 px-2 py-0.5 text-xs text-accent-300 hover:bg-accent-500/25"
+        title={label}
+        className="inline-flex max-w-full items-center gap-1 rounded-md border border-accent-500/30 bg-accent-500/15 px-2 py-0.5 text-xs whitespace-nowrap text-accent-300 hover:bg-accent-500/25"
         data-testid="cost-badge"
       >
-        {label}
+        <span className="truncate">{label}</span>
         <ChevronDown className="size-3" aria-hidden />
       </button>
       {open && (

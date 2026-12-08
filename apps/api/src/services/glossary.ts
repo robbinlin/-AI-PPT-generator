@@ -121,7 +121,16 @@ export async function applyGlossaryChange(
     if (!rev) continue;
     const [sceneRow] = await db.select().from(scenes).where(eq(scenes.id, scene.id)).limit(1);
     if (!sceneRow) continue;
-    const pronunciationText = changed.length && uses(rev) ? (ctx.deriveTexts ?? pipelineDeriveTexts)(rev.script, settings.language, next).pronunciationText : rev.pronunciationText;
+    const derive = (g: GlossaryEntry[]) => (ctx.deriveTexts ?? pipelineDeriveTexts)(rev.script, settings.language, g).pronunciationText;
+    // A narration text the lecturer typed by hand (not what the old glossary would have produced
+    // from the script) is kept as written: re-deriving it would silently throw the edit away.
+    const handEdited = changed.length > 0 && uses(rev) && rev.source === "user" && rev.pronunciationText !== derive(before);
+    const pronunciationText = changed.length && uses(rev) && !handEdited ? derive(next) : rev.pronunciationText;
+    if (handEdited && changed.some((term) => usesGlossaryTerm(rev.pronunciationText, term))) {
+      // The kept text still says a term whose reading changed (the voice service reads it with the
+      // glossary): its finished audio really is out of date, so its hashes are not re-stamped.
+      continue;
+    }
     if (pronunciationText !== rev.pronunciationText) {
       const { revision, created } = await createScriptRevision(db, {
         scene: sceneRow,

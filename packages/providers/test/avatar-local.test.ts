@@ -67,6 +67,21 @@ describe("local avatar provider", () => {
       ),
     ).toMatchObject({ status: "failed", error: "no face" });
   });
+  it("says the port is taken when another program answers there (not 「未啟動」)", async () => {
+    // e.g. `python -m http.server 8765`: answers every path, /health with 404.
+    const foreign = (async () => new Response("<html>404</html>", { status: 404 })) as unknown as typeof fetch;
+    const taken = await new LocalAvatarProvider({ baseUrl: "http://127.0.0.1:8765" }, { fetchImpl: foreign }).probe();
+    expect(taken.ok).toBe(false);
+    expect(taken.hint).toMatch(/連接埠 8765 被其他程式占用/);
+    // JSON that isn't ours is not taken for the service either.
+    const otherJson = (async () => new Response(JSON.stringify({ ok: true }))) as unknown as typeof fetch;
+    expect((await new LocalAvatarProvider({ baseUrl: "http://127.0.0.1:8765" }, { fetchImpl: otherJson }).probe()).hint).toMatch(/被其他程式占用/);
+    const down = (async () => {
+      throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    }) as unknown as typeof fetch;
+    const off = await new LocalAvatarProvider({ baseUrl: "http://127.0.0.1:8765" }, { fetchImpl: down }).probe();
+    expect(off.hint).toMatch(/沒有在執行：用 pnpm dev/);
+  });
   it("explains an unreachable or degraded service", () => {
     expect(localHint(null)).toMatch(/pnpm dev:avatar/);
     expect(

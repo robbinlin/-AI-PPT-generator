@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { avatarInVideo, isTranslationNotReading, usesGlossaryTerm, type GlossaryEntry } from "@lvs/shared";
 import { ListTree, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useApi } from "../../api/context";
 import { errorMessage } from "../../api/types";
 import type { EditorActions } from "../../hooks/useEditorActions";
 import { fmt, t } from "../../i18n";
-import { formatRelativeTime } from "../../lib/format";
+import { formatRelativeTime, formatTwdFirst } from "../../lib/format";
 import { twdShort } from "../../lib/paidJobs";
 import { pageRanges, visibleScenes } from "../../lib/settingsImpact";
 import { confirmDiscard, setUnsaved } from "../../lib/unsavedGuard";
@@ -25,12 +25,21 @@ export function OutlinePanel({ actions }: { actions: Pick<EditorActions, "enqueu
   // Readings being edited: save or cancel them first (a new plan would be merged with the saved ones).
   const [editingGlossary, setEditingGlossary] = useState(false);
 
+  const api = useApi();
   const generate = async () => {
     // Regenerating replaces the glossary too, including readings the user corrected.
     if (outline) {
+      const projectId = editorStore.getState().detail?.project.id;
+      let cost: string;
+      try {
+        const est = projectId ? await api.getEstimate(projectId, "generate_outline", { scope: "all" }) : undefined;
+        cost = est ? fmt(t.paid.cost, { cost: est.total > 0 ? formatTwdFirst(est.total, est.currency) : t.paid.free }) : t.outline.regenerateCostUnknown;
+      } catch {
+        cost = t.outline.regenerateCostUnknown;
+      }
       const ok = await confirmAction({
         title: t.outline.regenerateTitle,
-        lines: [t.outline.regenerateBody],
+        lines: [t.outline.regenerateBody, cost],
         note: t.outline.regenerateNote,
         confirmLabel: t.outline.regenerateConfirm,
         danger: true,
@@ -185,14 +194,29 @@ function Glossary({ glossary, onEditingChange }: { glossary: GlossaryEntry[]; on
   }, [dirty]);
 
   const set = (i: number, patch: Partial<GlossaryEntry>) => setRows((list) => list.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  // Each editing session has its own number: a 復原 from a session that was saved or cancelled
+  // since must do nothing (it would quietly put the term back into the next edit).
+  const session = useRef(0);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  useEffect(() => {
+    if (editing) session.current += 1;
+  }, [editing]);
   // Removing is one click next to the inputs, so it can be taken back.
   const remove = (i: number) => {
     const entry = rows[i];
     if (!entry) return;
     setRows((list) => list.filter((_, j) => j !== i));
+    const at = session.current;
     toast(fmt(t.outline.removed, { term: entry.term || "—" }), "info", {
       label: t.impact.undo,
-      run: () => setRows((list) => [...list.slice(0, i), entry, ...list.slice(i)]),
+      run: () => {
+        if (!editingRef.current || session.current !== at) {
+          toast(t.outline.undoExpired, "info");
+          return;
+        }
+        setRows((list) => [...list.slice(0, i), entry, ...list.slice(i)]);
+      },
     });
   };
   const save = async () => {
@@ -232,7 +256,7 @@ function Glossary({ glossary, onEditingChange }: { glossary: GlossaryEntry[]; on
       const res = await api.updateGlossary(detail.project.id, { glossary: rows.filter((r) => r.term.trim()) });
       const pages = res.affectedSceneIds.map((id) => (detail.scenes.find((s) => s.id === id)?.index ?? 0) + 1).sort((a, b) => a - b);
       // The server publishes outline/script/scene events; a snapshot keeps every badge exact.
-      editorStore.getState().load(await api.getProject(detail.project.id));
+      await editorStore.getState().refresh(() => api.getProject(detail.project.id));
       toast(pages.length ? fmt(t.outline.savedAffected, { pages: pageRanges(pages) }) : t.outline.saved, pages.length ? "info" : "success");
       setEditing(false);
     } catch (err) {
@@ -335,7 +359,7 @@ function Glossary({ glossary, onEditingChange }: { glossary: GlossaryEntry[]; on
           <Button
             size="sm"
             onClick={async () => {
-              if (dirty && !(await confirmDiscard())) return;
+              if (dirty && !(await confirmDiscard("tab", ["glossary"]))) return;
               setRows(glossary);
               setEditing(false);
             }}

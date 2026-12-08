@@ -73,12 +73,16 @@ describe("pageRanges", () => {
 });
 
 describe("review fixes", () => {
-  it("never starts avatars or forced reruns unasked when the estimate is unavailable", () => {
+  it("never starts an estimated job unasked when the estimate is unavailable", () => {
     expect(needsConfirmWithoutEstimate({ type: "generate_avatar", force: false })).toBe(true);
     expect(needsConfirmWithoutEstimate({ type: "synthesize_speech", force: true })).toBe(true);
-    expect(needsConfirmWithoutEstimate({ type: "synthesize_speech", force: false })).toBe(false);
+    // A failed estimate is not a small price: speech and scripts ask too.
+    expect(needsConfirmWithoutEstimate({ type: "synthesize_speech", force: false })).toBe(true);
+    expect(needsConfirmWithoutEstimate({ type: "generate_script", force: false })).toBe(true);
+    // Free, unestimated jobs (the local export) are not held up.
+    expect(needsConfirmWithoutEstimate({ type: "render_video", preset: "hd_1080p", burnSubtitles: true } as never)).toBe(false);
     const c = unknownEstimateContent("generate_avatar", "heygen");
-    expect(c.lines.join()).toContain("無法取得預估費用");
+    expect(c.lines.join()).toContain("無法算出這次的費用");
     expect(c.lines.join()).toContain("NT$74");
     expect(c.confirmLabel).toBe("仍要開始");
   });

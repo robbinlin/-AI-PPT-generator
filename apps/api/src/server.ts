@@ -18,7 +18,7 @@ import { projectRoutes } from "./routes/projects.js";
 import { providerRoutes } from "./routes/providers.js";
 import { ProviderService } from "./services/providers.js";
 import { pipelineDeriveTexts, type DeriveTexts } from "./services/scripts.js";
-import { createGenerationSeams } from "./services/generation.js";
+import { cancelSavedAvatarTask, createGenerationSeams } from "./services/generation.js";
 import { ProviderRegistry, defaultRegistry, mockLlmFactory } from "@lvs/providers";
 import { smartMockResponder } from "./services/mock-llm.js";
 import { LocalStorageService } from "./storage/local.js";
@@ -76,6 +76,7 @@ export async function buildServer(opts: BuildServerOptions = {}): Promise<BuiltS
     parserRunner,
     handlers: buildHandlers(seams),
     logger: app.log,
+    cancelProviderTask: (job) => cancelSavedAvatarTask(dbHandle.db, providers, job),
     ...opts.runnerOverrides,
   });
   const ctx: AppContext = {

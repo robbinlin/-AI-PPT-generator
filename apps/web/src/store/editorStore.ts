@@ -13,6 +13,12 @@ export interface ScriptHistory {
   future: string[];
 }
 
+export interface SubtitleDraft {
+  text: string;
+  /** The revision the correction started from: a newer one means the subtitles changed meanwhile. */
+  baseRevisionId: string;
+}
+
 export interface SaveState {
   status: SaveStatus;
   error?: string;
@@ -44,12 +50,23 @@ export interface EditorState {
   saveState: Record<string, SaveState>;
   /** True while any script draft has not been persisted. */
   dirty: boolean;
+  /**
+   * Subtitle text being corrected per scene, not saved yet (saved only on 「儲存字幕」). Kept here,
+   * not in the panel, so changing page or tab — or a new revision of the page — never drops it.
+   */
+  subtitleDrafts: Record<string, SubtitleDraft>;
   /** Jobs that finished while the editor was open, newest first. */
   recentJobs: Job[];
   playback: PlaybackState;
   upload: UploadState;
 
   load(detail: ProjectDetail): void;
+  /**
+   * Takes a fresh snapshot (`fetch`) and loads it. Live events that arrive meanwhile are held back
+   * and replayed on top of it: the server may have built the snapshot before them, and loading it
+   * would otherwise undo them (a page stuck at 產生中, a finished job left in the active list).
+   */
+  refresh(fetch: () => Promise<ProjectDetail>): Promise<ProjectDetail | undefined>;
   reset(): void;
   applyEvent(event: ProjectEvent): void;
 
@@ -64,6 +81,10 @@ export interface EditorState {
   markSaving(sceneId: string): void;
   markSaved(sceneId: string, revision: ScriptRevision, sentText: string): void;
   markSaveError(sceneId: string, message: string): void;
+  /** null drops the subtitle draft (saved, cancelled or discarded). */
+  editSubtitle(sceneId: string, draft: SubtitleDraft | null): void;
+  /** Drops every subtitle draft (the user chose to discard them). */
+  clearSubtitleDrafts(): void;
 
   setProject(project: Project): void;
   /** Which render inputs are current; changes whenever a script, voice, avatar or setting does. */
@@ -88,6 +109,19 @@ export interface EditorState {
 
 export function savedScript(state: Pick<EditorState, "detail">, sceneId: string): string {
   return state.detail?.scripts[sceneId]?.script ?? "";
+}
+
+/** Pages whose subtitle correction differs from the saved subtitles (1-based, in deck order). */
+export function unsavedSubtitlePages(state: Pick<EditorState, "detail" | "subtitleDrafts">): number[] {
+  const detail = state.detail;
+  if (!detail) return [];
+  return detail.scenes
+    .filter((sc) => {
+      const d = state.subtitleDrafts[sc.id];
+      return d !== undefined && d.text !== (detail.scripts[sc.id]?.subtitleText ?? "");
+    })
+    .map((sc) => sc.index + 1)
+    .sort((a, b) => a - b);
 }
 
 /** The text the editor shows for a scene: the draft if any, else the saved revision. */
@@ -122,6 +156,7 @@ const initial = {
   history: {},
   saveState: {},
   dirty: false,
+  subtitleDrafts: {},
   recentJobs: [],
   playback: { playing: false, playAll: false, currentTime: 0 },
   upload: { progress: null, error: null },
@@ -132,6 +167,10 @@ export function createEditorStore(): StoreApi<EditorState> {
     /** Sets the draft for a scene, dropping it when it equals the saved text. */
     const draftsWith = (state: EditorState, sceneId: string, text: string): Record<string, string> =>
       text === savedScript(state, sceneId) ? withoutKey(state.drafts, sceneId) : { ...state.drafts, [sceneId]: text };
+
+    // Events held back while a snapshot is on its way (see refresh). A new object per reset, so a
+    // snapshot for a project that was left meanwhile neither loads nor replays anything.
+    let pending = { depth: 0, buffer: [] as ProjectEvent[] };
 
     const updateDetail = (fn: (d: ProjectDetail) => ProjectDetail) => {
       const { detail } = get();
@@ -156,6 +195,7 @@ export function createEditorStore(): StoreApi<EditorState> {
                 history: {},
                 saveState: {},
                 dirty: false,
+                subtitleDrafts: {},
                 recentJobs: [],
                 playback: initial.playback,
                 upload: initial.upload,
@@ -163,11 +203,41 @@ export function createEditorStore(): StoreApi<EditorState> {
         });
       },
 
+      async refresh(fetch) {
+        const batch = pending;
+        batch.depth += 1;
+        let detail: ProjectDetail | undefined;
+        let error: unknown;
+        let failed = false;
+        try {
+          detail = await fetch();
+        } catch (err) {
+          error = err;
+          failed = true;
+        }
+        batch.depth -= 1;
+        if (batch !== pending) {
+          if (failed) throw error;
+          return undefined;
+        }
+        const current = get().detail;
+        if (detail && (!current || current.project.id === detail.project.id)) get().load(detail);
+        // Replay once no snapshot is outstanding: every event since the oldest request started.
+        if (batch.depth === 0) for (const e of batch.buffer.splice(0)) get().applyEvent(e);
+        if (failed) throw error;
+        return detail;
+      },
+
       reset() {
+        pending = { depth: 0, buffer: [] };
         set({ ...initial });
       },
 
       applyEvent(event) {
+        if (pending.depth > 0) {
+          pending.buffer.push(event);
+          return;
+        }
         const state = get();
         if (!state.detail) return;
         const detail = applyProjectEvent(state.detail, event);
@@ -308,6 +378,14 @@ export function createEditorStore(): StoreApi<EditorState> {
 
       markSaveError(sceneId, message) {
         set((s) => ({ saveState: { ...s.saveState, [sceneId]: { status: "error", error: message } } }));
+      },
+
+      editSubtitle(sceneId, draft) {
+        set((s) => ({ subtitleDrafts: draft ? { ...s.subtitleDrafts, [sceneId]: draft } : withoutKey(s.subtitleDrafts, sceneId) }));
+      },
+
+      clearSubtitleDrafts() {
+        set({ subtitleDrafts: {} });
       },
 
       setProject(project) {

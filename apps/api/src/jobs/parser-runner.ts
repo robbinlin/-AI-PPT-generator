@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ParserManifest, type SourceKind } from "@lvs/shared";
@@ -10,6 +10,18 @@ export interface ParserRunInput {
   kind: SourceKind;
   onProgress?: (fraction: number, message?: string) => void;
   signal?: AbortSignal;
+}
+
+/**
+ * Stops the parser and what it started (LibreOffice, PowerPoint's export runs in-process): on
+ * Windows a plain kill leaves the children running.
+ */
+function killTree(child: ChildProcess): void {
+  if (process.platform === "win32" && child.pid) {
+    const r = spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    if (r.status === 0) return;
+  }
+  child.kill("SIGKILL");
 }
 
 /** Abstraction over the Python parser so tests can substitute a fake. */
@@ -44,8 +56,12 @@ export class PythonParserRunner implements ParserRunner {
       });
       let stderrTail = "";
       let buffered = "";
-      const timer = setTimeout(() => child.kill("SIGKILL"), this.opts.timeoutMs);
-      const onAbort = () => child.kill("SIGKILL");
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killTree(child);
+      }, this.opts.timeoutMs);
+      const onAbort = () => killTree(child);
       input.signal?.addEventListener("abort", onAbort, { once: true });
 
       child.stderr.on("data", (chunk: Buffer) => {
@@ -68,6 +84,15 @@ export class PythonParserRunner implements ParserRunner {
         input.signal?.removeEventListener("abort", onAbort);
         if (input.signal?.aborted) return reject(Object.assign(new Error("parser aborted"), { name: "AbortError" }));
         if (code === 0) return resolveRun();
+        // The same file would take as long again: three more tries would hold the deck (and block
+        // replacing it) for half an hour.
+        if (timedOut) {
+          return reject(
+            new NonRetryableJobError(
+              `簡報解析超過 ${Math.round(this.opts.timeoutMs / 60_000)} 分鐘仍未完成，已停止。可以把簡報另存成 PDF 再上傳，或拆成幾個較小的檔案。`,
+            ),
+          );
+        }
         const msg = `簡報解析失敗（parser exited with ${code ?? sig}）：${stderrTail.trim()}`;
         // Exit code 2 is reserved by the worker for "unsupported / corrupt input".
         reject(code === 2 ? new NonRetryableJobError(msg) : new Error(msg));

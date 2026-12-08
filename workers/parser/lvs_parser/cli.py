@@ -17,7 +17,15 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .convert import ConvertError, powerpoint_available, powerpoint_convert_to_pdf, soffice_binary, soffice_convert, soffice_version
+from .convert import (
+    ConvertError,
+    powerpoint_available,
+    powerpoint_convert_to_pdf,
+    soffice_binary,
+    soffice_convert,
+    soffice_deck_to_pdf,
+    soffice_version,
+)
 from .manifest import PageEntry, SlideContent, build_manifest, write_json
 from .pdf_parser import parse_pdf
 from .pptx_parser import parse_pptx
@@ -132,7 +140,7 @@ def parse_file(input_path: Path, out_dir: Path, *, dpi: int = 150, thumb_width: 
                 if binary:
                     progress(0.35, "rendering slides with LibreOffice")
                     try:
-                        pdf_path = soffice_convert(pptx_path, work / "pdf", "pdf", timeout)
+                        pdf_path = soffice_deck_to_pdf(pptx_path, work / "pdf", timeout)
                         converter = soffice_version(binary)
                     except ConvertError as exc:
                         pdf_path = None
@@ -143,9 +151,14 @@ def parse_file(input_path: Path, out_dir: Path, *, dpi: int = 150, thumb_width: 
                 rendered_list = render_pdf_pages(pdf_path, out_dir / "pages", out_dir / "thumbs", dpi, thumb_width)
                 rendered = {p.page_number: p for p in rendered_list}
                 if len(rendered) != len(contents):
-                    warnings.append(f"LibreOffice rendered {len(rendered)} pages for {len(contents)} slides")
-                    missing = [c for c in contents if c.page_number not in rendered]
-                    rendered.update(_render_with_fallback(missing, out_dir, dpi, thumb_width, warnings, "page count mismatch"))
+                    # Usually hidden slides left out of the PDF: page k is then not slide k, and
+                    # pairing by position would put the wrong picture on every later slide. Which
+                    # pages are missing can't be told, so every slide gets a text rendering instead.
+                    warnings.append(
+                        f"{converter or 'the converter'} rendered {len(rendered)} pages for {len(contents)} slides "
+                        "(hidden slides are often left out); slide images were not paired by position"
+                    )
+                    rendered = _render_with_fallback(contents, out_dir, dpi, thumb_width, warnings, "page count mismatch")
             else:
                 rendered = _render_with_fallback(contents, out_dir, dpi, thumb_width, warnings, warnings[-1] if warnings else "no PDF")
         else:

@@ -62,6 +62,24 @@ describe("useScriptAutosave", () => {
     ]);
   });
 
+  it("tries a draft again after its save failed (a failed send does not count as sent)", async () => {
+    const save = vi.fn<(sceneId: string, text: string) => Promise<boolean>>().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const { rerender } = renderHook(({ drafts }: { drafts: Record<string, string> }) => useScriptAutosave(drafts, save), {
+      initialProps: { drafts: {} as Record<string, string> },
+    });
+    rerender({ drafts: { s1: "x" } });
+    await act(async () => void vi.advanceTimersByTime(800));
+    expect(save).toHaveBeenCalledTimes(1);
+    // Any later change (here: another page) re-arms the failed one with the same text.
+    rerender({ drafts: { s1: "x", s2: "y" } });
+    await act(async () => void vi.advanceTimersByTime(800));
+    expect(save.mock.calls).toEqual([
+      ["s1", "x"],
+      ["s1", "x"],
+      ["s2", "y"],
+    ]);
+  });
+
   it("cancels a pending save when the draft disappears", () => {
     const { save, rerender } = setup();
     rerender({ drafts: { s1: "typo" } });

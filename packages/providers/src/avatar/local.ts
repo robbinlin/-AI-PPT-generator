@@ -88,10 +88,15 @@ export function mapLocalTask(t: LocalTask, baseUrl: string): AvatarTaskStatus {
   }
 }
 
-/** Hint shown in the UI when the service is unreachable or running without the model. */
-export function localHint(health: LocalHealth | null): string | undefined {
+/**
+ * Hint shown in the UI when the service is unreachable, when its port answers as some other
+ * program (`foreign`), or when it runs without the model.
+ */
+export function localHint(health: LocalHealth | null, opts: { foreign?: boolean; port?: string } = {}): string | undefined {
+  if (!health && opts.foreign)
+    return `連接埠 ${opts.port || "8765"} 被其他程式占用，本機人像服務無法在那裡啟動：請關閉占用該連接埠的程式，再重新執行 pnpm dev（或 start.bat）`;
   if (!health)
-    return "本機人像服務未啟動：請開一個 PowerShell 視窗執行 pnpm dev:avatar";
+    return "本機人像服務沒有在執行：用 pnpm dev（或 start.bat）啟動時會一起啟動（需先執行 workers\\avatar-local\\install.ps1 安裝）；也可另開視窗執行 pnpm dev:avatar";
   if (health.engine === "passthrough")
     return "本機人像服務以測試模式執行（未安裝 MuseTalk 模型）：只會重播角色影片，不會對嘴型";
   return undefined;
@@ -130,18 +135,39 @@ export class LocalAvatarProvider implements AvatarProvider {
 
   async health(): Promise<LocalHealth | null> {
     try {
-      return await fetchJson<LocalHealth>(
+      const h = await fetchJson<LocalHealth>(
         `${this.baseUrl}/health`,
         this.opts({ timeoutMs: 3_000 }),
       );
+      // Some other program answering with JSON is not this service.
+      return h && typeof h === "object" && typeof h.engine === "string" ? h : null;
     } catch {
       return null;
     }
   }
 
+  /** True when something answers HTTP on the service's port (whatever it says). */
+  private async portAnswers(): Promise<boolean> {
+    const fetchImpl = this.fetchOpts.fetchImpl ?? fetch;
+    try {
+      await fetchImpl(`${this.baseUrl}/health`, { signal: AbortSignal.timeout(3_000) });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async probe(): Promise<{ ok: boolean; hint?: string }> {
     const h = await this.health();
-    const hint = localHint(h);
+    // No usable answer: tell "nothing listens there" from "another program answers there".
+    const foreign = h ? false : await this.portAnswers();
+    let port = "";
+    try {
+      port = new URL(this.baseUrl).port;
+    } catch {
+      /* keep the default in the message */
+    }
+    const hint = localHint(h, { foreign, port });
     return { ok: !!h?.ok, ...(hint ? { hint } : {}) };
   }
 

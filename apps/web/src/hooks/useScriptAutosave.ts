@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef } from "react";
 
 export const AUTOSAVE_DELAY_MS = 800;
 
-export type SaveScript = (sceneId: string, text: string) => Promise<void> | void;
+/** May resolve `false` when the save failed: the same text is then sent again on the next change. */
+export type SaveScript = (sceneId: string, text: string) => Promise<unknown> | void;
 
 interface Pending {
   text: string;
@@ -31,7 +32,16 @@ export function useScriptAutosave(
     clearTimeout(p.timer);
     pending.current.delete(sceneId);
     sent.current.set(sceneId, p.text);
-    void saveRef.current(sceneId, p.text);
+    const sentText = p.text;
+    // A failed save must not count as sent: otherwise the same text is never tried again.
+    void Promise.resolve(saveRef.current(sceneId, sentText)).then(
+      (ok) => {
+        if (ok === false && sent.current.get(sceneId) === sentText) sent.current.delete(sceneId);
+      },
+      () => {
+        if (sent.current.get(sceneId) === sentText) sent.current.delete(sceneId);
+      },
+    );
   }, []);
 
   useEffect(() => {

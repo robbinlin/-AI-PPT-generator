@@ -47,7 +47,8 @@ export const parseDocument: JobHandler<{ type: "parse_document"; sourceDocumentI
       outDir,
       kind: doc.kind as "pptx" | "ppt" | "pdf",
       signal: ctx.signal,
-      onProgress: (f, m) => void ctx.emit(0.05 + f * 0.6, m ?? "解析文件"),
+      // Progress is best effort: a failed write must not become an unhandled rejection (fatal in main.ts).
+      onProgress: (f, m) => void ctx.emit(0.05 + f * 0.6, m ?? "解析文件").catch(() => undefined),
     });
     throwIfAborted(ctx.signal);
 
@@ -265,7 +266,10 @@ export const parseDocument: JobHandler<{ type: "parse_document"; sourceDocumentI
       .where(eq(sourceDocuments.id, docId));
     throw err;
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    // Never let cleanup hide the real outcome (Windows: EBUSY while a converter still holds a file).
+    await rm(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch((err: unknown) =>
+      ctx.log.warn("could not remove the parse scratch folder", { scratch, err: (err as Error).message }),
+    );
   }
 };
 

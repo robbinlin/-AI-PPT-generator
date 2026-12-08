@@ -1,7 +1,22 @@
 import { describe, expect, it } from "vitest";
 // The launcher is plain ESM outside any package; importing it does not start anything.
 // @ts-expect-error no type declarations for the script
-import { classify } from "../../../scripts/dev-all.mjs";
+import { classify, isOurAnswer } from "../../../scripts/dev-all.mjs";
+
+describe("pnpm dev: is the service on the port really ours", () => {
+  it("does not take another program on the port for the service", () => {
+    // `python -m http.server 8765` answers /health with 404.
+    expect(isOurAnswer("avatar", 404, "<html>Error response</html>")).toBe(false);
+    expect(isOurAnswer("avatar", 200, "<html>directory listing</html>")).toBe(false);
+    expect(isOurAnswer("avatar", 200, JSON.stringify({ ok: true, version: "0.1.0" }))).toBe(false);
+    expect(isOurAnswer("avatar", 200, JSON.stringify({ ok: true, engine: "musetalk", device: "cuda", modelsReady: true, matting: true, version: "1" }))).toBe(true);
+    expect(isOurAnswer("tts", 200, JSON.stringify({ ok: true, device: "cuda", engines: {}, whisper: true, version: "1" }))).toBe(true);
+    expect(isOurAnswer("api", 200, JSON.stringify({ ok: true, version: "0.1.0" }))).toBe(true);
+    expect(isOurAnswer("api", 503, JSON.stringify({ ok: true, version: "0.1.0" }))).toBe(false);
+    expect(isOurAnswer("web", 200, '<script type="module" src="/@vite/client"></script><script type="module" src="/src/main.tsx"></script>')).toBe(true);
+    expect(isOurAnswer("web", 200, "<html>some other site</html>")).toBe(false);
+  });
+});
 
 describe("pnpm dev: what reaches the terminal", () => {
   it("shows API warnings and errors, keeps request logs in the file", () => {

@@ -33,6 +33,7 @@ import { createScriptRevision, latestRevisionForScene } from "../services/script
 import { retextSubtitleOnly } from "../services/subtitleEdit.js";
 import { createTranslatedProject } from "../services/translation.js";
 import { SOURCE_MIME, sniffSourceKind } from "../util/magic.js";
+import { withProjectLock } from "../util/projectLock.js";
 import { parse } from "../util/validate.js";
 
 const HEAD_BYTES = 64 * 1024;
@@ -78,10 +79,10 @@ const UPLOAD_LOCK_MS = 2 * 60_000;
 
 const PAGE_JOBS = new Set(["generate_script", "synthesize_speech", "generate_avatar", "translate_script"]);
 /** Jobs that write the same thing: a presenter job also makes missing narration. */
-const CLASHES: Record<string, string[]> = {
-  synthesize_speech: ["synthesize_speech", "generate_avatar"],
-  generate_avatar: ["synthesize_speech", "generate_avatar"],
-};
+// Every page job writes something the others read: a script written or translated while the same
+// page is voiced would be stale the moment the voice lands, and two writers overwrite each other.
+const PAGE_JOB_LIST = ["generate_script", "translate_script", "synthesize_speech", "generate_avatar"];
+const CLASHES: Record<string, string[]> = Object.fromEntries(PAGE_JOB_LIST.map((t) => [t, PAGE_JOB_LIST]));
 const JOB_LABEL: Record<string, string> = { generate_script: "產生講稿", synthesize_speech: "產生語音", generate_avatar: "產生人像", translate_script: "翻譯講稿" };
 
 export async function projectRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
@@ -246,6 +247,8 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext): Prom
 
       // Checked again now the file is here (the upload may have taken minutes): never two parses, and
       // no page work or export that started meanwhile (a stale lock lets those through).
+      // Checked and queued under the project lock, so a page job requested meanwhile can't slip in.
+      return await withProjectLock(project.id, async () => {
       await refuseIfBusy();
       const previous = await latestSourceDocument(db, project.id);
       const docId = randomUUID();
@@ -271,6 +274,7 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext): Prom
       await db.update(sourceDocuments).set({ parseJobId: job.id }).where(eq(sourceDocuments.id, docId));
       await db.update(projects).set({ updatedAt: new Date() }).where(eq(projects.id, project.id));
       return { sourceDocument: toSourceDocument({ ...row!, parseJobId: job.id }), job };
+      });
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }
@@ -390,6 +394,9 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext): Prom
     const { ownerId } = ctx.auth.resolve(req);
     const project = await requireProject(db, ownerId, req.params.id);
     const body = parse(UpdateGlossaryRequest, req.body);
+    // Checked and saved under the project lock: a voice job queued in between would be stamped
+    // with the old readings.
+    const result = await withProjectLock(project.id, async () => {
     // An outline being (re)planned would overwrite this save, or this save its new terms.
     const [planning] = await db
       .select()
@@ -399,7 +406,8 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext): Prom
     // Voices being made are stamped with the readings they started with: a change now would make
     // them 需更新 (and paid for again) the moment they finish.
     if (planning) throw conflict(`「${planning.type === "generate_outline" ? "產生大綱" : (JOB_LABEL[planning.type] ?? "產生講稿")}」正在進行，請等它完成後再修改讀音。`);
-    const result = await updateGlossary(ctx, ownerId, project.id, body.glossary);
+    return updateGlossary(ctx, ownerId, project.id, body.glossary);
+    });
     await db.update(projects).set({ updatedAt: new Date() }).where(eq(projects.id, project.id));
     return result;
   });
@@ -422,6 +430,9 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext): Prom
     const { ownerId } = ctx.auth.resolve(req);
     const project = await requireProject(db, ownerId, req.params.id);
     const payload = parse(EnqueueJobRequest, req.body);
+    // The checks below and the insert are one step per project (two quick clicks or two tabs must
+    // not both pass the checks and both pay).
+    return withProjectLock(project.id, async () => {
     const dedupeKey = payload.type === "generate_outline" || payload.type === "render_video" ? `${payload.type}:${JSON.stringify(payload)}` : undefined;
     // A double click or a second tab must not start the same paid work twice: refuse a job of the
     // same kind while one is queued or running for any of the same pages.
@@ -482,6 +493,7 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext): Prom
     const job = await ctx.runner.enqueue(project.id, payload, { dedupeKey });
     reply.code(202);
     return { job, estimate };
+    });
   });
 
   app.get<{ Params: { id: string }; Querystring: { status?: string } }>("/projects/:id/jobs", async (req) => {

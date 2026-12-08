@@ -119,3 +119,13 @@ export function changesRenderInputs(event: ProjectEvent): boolean {
 export function hasExportedVideo(detail: Pick<ProjectDetail, "assets" | "scenes"> | null | undefined): boolean {
   return !!detail && !!latestProjectAsset(detail.assets, detail.scenes, "video");
 }
+
+/**
+ * The project's video is exported and matches the project: the work is done. Pages left without
+ * a presenter then were left out on purpose (e.g. a presenter on the first page only), so they
+ * are not "still to do" — filling them stays available as an optional extra.
+ */
+export function isProjectDone(detail: Pick<ProjectDetail, "assets" | "scenes" | "currentRenderHashes"> | null | undefined): boolean {
+  if (!detail) return false;
+  return isVideoCurrent(detail.currentRenderHashes, latestProjectAsset(detail.assets, detail.scenes, "video"));
+}

@@ -380,7 +380,17 @@ export const JobPayload = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("export_script"), format: z.enum(["txt", "md", "docx"]).default("md") }),
   /** Runs on the NEW (translated) project: translates each page's latest script of `sourceProjectId`. */
-  z.object({ type: z.literal("translate_script"), sourceProjectId: Id, targetLanguage: Language }),
+  z.object({
+    type: z.literal("translate_script"),
+    sourceProjectId: Id,
+    targetLanguage: Language,
+    /**
+     * Which source page fills which page of the copy, fixed when the copy is made: a later reorder
+     * or deck replacement must not hand a page another page's script. Pairs whose pages are gone are
+     * skipped. Jobs queued before this existed pair pages by position.
+     */
+    scenePairs: z.array(z.object({ source: Id, target: Id })).optional(),
+  }),
 ]);
 export type JobPayload = z.infer<typeof JobPayload>;
 

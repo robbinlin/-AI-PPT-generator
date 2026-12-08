@@ -188,6 +188,7 @@ export class ElevenLabsTtsProvider implements TtsProvider {
     const res = await fetchJson<ElevenLabsTtsResponse>(`${this.baseUrl}${url}`, {
       ...this.fetchOpts,
       method: "POST",
+      nonIdempotent: true, // billed per character
       headers: this.headers(),
       body: JSON.stringify(body),
       timeoutMs: this.fetchOpts.timeoutMs ?? 120_000,

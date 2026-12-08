@@ -51,7 +51,7 @@ export function StudioPanel({ actions }: { actions: Pick<EditorActions, "updateP
       {(missingVoice || missingAvatar) && (
         <div className="mx-4 mt-4 flex flex-col gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-100" role="alert" data-testid="missing-choice">
           {missingAvatar && <span>{t.studio.missingAvatar}</span>}
-          {missingVoice && <span>{fmt(t.studio.missingVoice, { id: missingVoice })}</span>}
+          {missingVoice && <span>{t.studio.missingVoice}</span>}
         </div>
       )}
       <AvatarSection project={project} providers={providers} avatars={avatars} loading={avatarsLoading} setAvatars={setAvatars} setAvatar={setAvatar} />
