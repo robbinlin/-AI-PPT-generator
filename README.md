@@ -49,7 +49,7 @@ pnpm dev
 |---|---|
 | API（http://localhost:4000） | 一定要 |
 | 網頁（http://localhost:5173） | 一定要 |
-| 本機人像 MuseTalk（8765） | 人像供應商選「本機人像」時；沒安裝會自動略過 |
+| 本機人像 MuseTalk（8775） | 人像供應商選「本機人像」時；沒安裝會自動略過 |
 | 本機語音 + Whisper（8766） | 語音供應商選「本機語音」時；沒安裝會自動略過 |
 
 其他用法：`pnpm dev -- --verbose` 把每個服務的輸出都印在畫面上；`pnpm dev -- --no-open` 不自動開瀏覽器；`pnpm dev:windows` 是舊方式，每個服務各開一個 PowerShell 視窗。

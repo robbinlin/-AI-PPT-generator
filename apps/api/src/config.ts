@@ -64,7 +64,7 @@ const EnvSchema = z.object({
   /** Slides scripted concurrently. Continuity comes from the outline and neighbouring slides; the previous script is passed when already written. */
   SCRIPT_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(3),
   /** Address of the self-hosted avatar service (workers/avatar-local). */
-  LOCAL_AVATAR_URL: z.string().default("http://127.0.0.1:8765"),
+  LOCAL_AVATAR_URL: z.string().default("http://127.0.0.1:8775"),
   /** Address of the self-hosted TTS service (workers/tts-local). */
   LOCAL_TTS_URL: z.string().default("http://127.0.0.1:8766"),
   /** Show the offline "mock" providers in the catalogue (tests and demos only; they produce placeholder output). */

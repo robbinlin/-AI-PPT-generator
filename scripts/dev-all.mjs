@@ -54,7 +54,7 @@ const services = [
   {
     id: "avatar",
     name: "本機人像",
-    health: "http://127.0.0.1:8765/health",
+    health: "http://127.0.0.1:8775/health",
     cwd: join(root, "workers/avatar-local"),
     needs: venvPython("avatar-local"),
     install: "workers\\avatar-local\\install.ps1",

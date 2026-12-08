@@ -15,7 +15,7 @@ import {
 } from "../http.js";
 
 /** Default address of the `workers/avatar-local` service; override with LOCAL_AVATAR_URL. */
-export const LOCAL_AVATAR_URL = "http://127.0.0.1:8765";
+export const LOCAL_AVATAR_URL = "http://127.0.0.1:8775";
 const envBaseUrl = () => process.env.LOCAL_AVATAR_URL || LOCAL_AVATAR_URL;
 
 // ---------------------------------------------------------------- mapping --
@@ -94,7 +94,7 @@ export function mapLocalTask(t: LocalTask, baseUrl: string): AvatarTaskStatus {
  */
 export function localHint(health: LocalHealth | null, opts: { foreign?: boolean; port?: string } = {}): string | undefined {
   if (!health && opts.foreign)
-    return `連接埠 ${opts.port || "8765"} 被其他程式占用，本機人像服務無法在那裡啟動：請關閉占用該連接埠的程式，再重新執行 pnpm dev（或 start.bat）`;
+    return `連接埠 ${opts.port || "8775"} 被其他程式占用，本機人像服務無法在那裡啟動：請關閉占用該連接埠的程式，再重新執行 pnpm dev（或 start.bat）`;
   if (!health)
     return "本機人像服務沒有在執行：用 pnpm dev（或 start.bat）啟動時會一起啟動（需先執行 workers\\avatar-local\\install.ps1 安裝）；也可另開視窗執行 pnpm dev:avatar";
   if (health.engine === "passthrough")

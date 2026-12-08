@@ -4,7 +4,7 @@
 [MuseTalk](https://github.com/TMElyralab/MuseTalk)（MIT 授權，v1.5，固定在 commit `0a89dec`），
 需要 NVIDIA 顯示卡（8 GB 顯示記憶體即可）。沒有顯示卡也能跑，但一分鐘影片要算很久。
 
-App 的 API 透過 HTTP 呼叫這個服務（預設 `http://127.0.0.1:8765`，可用 `LOCAL_AVATAR_URL` 改）。
+App 的 API 透過 HTTP 呼叫這個服務（預設 `http://127.0.0.1:8775`，可用 `LOCAL_AVATAR_URL` 改）。
 之後要做成網站版時，把這個服務放到一台有 GPU 的機器上、把網址填給 API 即可。
 
 ## 安裝（Windows）
@@ -45,7 +45,7 @@ RTX 3050 約每分鐘影片需 1 到 3 分鐘。
 
 | 變數 | 預設 | 說明 |
 |---|---|---|
-| `LVS_AVATAR_HOST` / `LVS_AVATAR_PORT` | `127.0.0.1` / `8765` | 監聽位址 |
+| `LVS_AVATAR_HOST` / `LVS_AVATAR_PORT` | `127.0.0.1` / `8775` | 監聽位址 |
 | `LVS_AVATAR_DATA` | `<專案>/data/avatar-local` | 角色、產出影片存放處 |
 | `LVS_AVATAR_ENGINE` | 自動 | `musetalk` 或 `passthrough`（強制不用模型） |
 | `LVS_AVATAR_DEVICE` | 自動 | `cuda` 或 `cpu` |
