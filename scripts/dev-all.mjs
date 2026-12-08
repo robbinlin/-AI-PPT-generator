@@ -134,7 +134,7 @@ async function probeBeforeStart(s) {
   return last;
 }
 
-const portOf = (url) => new URL(url).port;
+const portOf = (url) => new globalThis.URL(url).port;
 
 /** What a line of service output means for the terminal when not in --verbose. */
 export function classify(serviceId, line, state = {}) {
