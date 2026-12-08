@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import type { DraggableAttributes, DraggableSyntheticListeners } from "@dnd-kit/core";
-import type { Scene, Slide } from "@lvs/shared";
-import { Eye, EyeOff, GripVertical, ImageOff, MoreHorizontal, Volume2, VolumeX } from "lucide-react";
+import { avatarInVideo, type Scene, type Slide } from "@lvs/shared";
+import { Eye, EyeOff, GripVertical, ImageOff, MoreHorizontal, UserRound, UserRoundX, Volume2, VolumeX } from "lucide-react";
 import { fmt, t } from "../../i18n";
 import { firstLine } from "../../lib/scenes";
 import { useMenuFocus } from "../../hooks/useMenuFocus";
@@ -19,6 +19,8 @@ export interface PageListItemProps {
   onSelect: () => void;
   onToggleHidden: () => void;
   onToggleMuted: () => void;
+  /** 「只在指定頁面」: puts the presenter on this page, or takes it off. */
+  onTogglePresenter?: () => void;
   /** Sortable wiring from dnd-kit; omitted in static renders. */
   dragAttributes?: DraggableAttributes;
   dragListeners?: DraggableSyntheticListeners;
@@ -36,6 +38,9 @@ export function PageListItem(props: PageListItemProps) {
   const draft = useEditor((s) => (scene ? s.drafts[scene.id] : undefined));
   const line = firstLine(draft ?? scriptText);
   const muted = scene?.muted ?? false;
+  // The project puts the presenter on chosen pages only: each page says whether it is one of them.
+  const chosenPages = useEditor((s) => !!s.detail && avatarInVideo(s.detail.project.settings.avatar) && s.detail.project.settings.avatar.pages === "chosen");
+  const presenterHere = chosenPages && !!scene?.presenter && !slide.hidden && !muted;
 
   return (
     <li
@@ -88,6 +93,11 @@ export function PageListItem(props: PageListItemProps) {
                 <VolumeX className="size-3 text-neutral-200" aria-label={t.pageList.muted} />
               </span>
             )}
+            {presenterHere && (
+              <span title={t.pageList.presenterHere} className="rounded on-dark bg-accent-600/90 p-0.5" data-testid="presenter-here">
+                <UserRound className="size-3 text-white" aria-label={t.pageList.presenterHere} />
+              </span>
+            )}
           </span>
         </div>
         <span id={`${uid}-desc`} className="block">
@@ -129,9 +139,11 @@ export function PageListItem(props: PageListItemProps) {
           hidden={slide.hidden}
           muted={muted}
           canMute={scene !== undefined}
+          presenter={chosenPages && scene && props.onTogglePresenter ? !!scene.presenter : undefined}
           onClose={closeMenu}
           onToggleHidden={props.onToggleHidden}
           onToggleMuted={props.onToggleMuted}
+          onTogglePresenter={props.onTogglePresenter}
         />
       )}
     </li>
@@ -142,12 +154,15 @@ interface PageMenuProps {
   hidden: boolean;
   muted: boolean;
   canMute: boolean;
+  /** Undefined unless the project puts the presenter on chosen pages only. */
+  presenter?: boolean;
   onClose: () => void;
   onToggleHidden: () => void;
   onToggleMuted: () => void;
+  onTogglePresenter?: () => void;
 }
 
-function PageMenu({ hidden, muted, canMute, onClose, onToggleHidden, onToggleMuted }: PageMenuProps) {
+function PageMenu({ hidden, muted, canMute, presenter, onClose, onToggleHidden, onToggleMuted, onTogglePresenter }: PageMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
   useMenuFocus(true, ref, onClose);
   useEffect(() => {
@@ -169,7 +184,7 @@ function PageMenu({ hidden, muted, canMute, onClose, onToggleHidden, onToggleMut
     <div
       ref={ref}
       role="menu"
-      className="absolute right-2 bottom-8 z-20 w-36 overflow-hidden rounded-md border border-neutral-700 bg-neutral-800 py-1 shadow-xl"
+      className="absolute right-2 bottom-8 z-20 w-40 overflow-hidden rounded-md border border-neutral-700 bg-neutral-800 py-1 shadow-xl"
     >
       <button
         type="button"
@@ -196,6 +211,21 @@ function PageMenu({ hidden, muted, canMute, onClose, onToggleHidden, onToggleMut
         {muted ? <Volume2 className="size-3.5" aria-hidden /> : <VolumeX className="size-3.5" aria-hidden />}
         {muted ? t.pageList.unmute : t.pageList.mute}
       </button>
+      {presenter !== undefined && (
+        <button
+          type="button"
+          role="menuitem"
+          className={item}
+          data-testid="toggle-presenter"
+          onClick={() => {
+            onTogglePresenter?.();
+            onClose();
+          }}
+        >
+          {presenter ? <UserRoundX className="size-3.5" aria-hidden /> : <UserRound className="size-3.5" aria-hidden />}
+          {presenter ? t.pageList.presenterOff : t.pageList.presenterOn}
+        </button>
+      )}
     </div>
   );
 }

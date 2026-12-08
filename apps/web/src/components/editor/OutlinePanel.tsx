@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { avatarInVideo, isTranslationNotReading, usesGlossaryTerm, type GlossaryEntry } from "@lvs/shared";
+import { isTranslationNotReading, presenterOnScene, usesGlossaryTerm, type GlossaryEntry } from "@lvs/shared";
 import { ListTree, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useApi } from "../../api/context";
 import { errorMessage } from "../../api/types";
@@ -230,7 +230,7 @@ function Glossary({ glossary, onEditingChange }: { glossary: GlossaryEntry[]; on
     const settings = detail.project.settings;
     // Same whole-word rule as the server (editing 「VO」 doesn't touch pages that only say VO₂max).
     const affected = visibleScenes(detail).filter((s) => !s.muted && changed.some((term) => usesGlossaryTerm(detail.scripts[s.id]?.script ?? "", term)));
-    const paid = avatarInVideo(settings.avatar) ? affected.filter((s) => s.avatar.status === "ready") : [];
+    const paid = affected.filter((s) => presenterOnScene(settings.avatar, s) && s.avatar.status === "ready");
     if (paid.length > 0) {
       let cost = "";
       try {

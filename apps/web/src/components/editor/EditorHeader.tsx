@@ -34,7 +34,7 @@ export function EditorHeader({ actions, onOpenJobs }: EditorHeaderProps) {
     () =>
       detail
         ? detail.scenes
-            .map((s) => `${s.id}:${s.script.status}:${s.audio.status}:${s.avatar.status}:${s.muted}:${detail.scripts[s.id]?.version ?? 0}`)
+            .map((s) => `${s.id}:${s.script.status}:${s.audio.status}:${s.avatar.status}:${s.muted}:${s.presenter}:${detail.scripts[s.id]?.version ?? 0}`)
             .join("|") +
           `|${detail.project.settings.voice.providerId}:${detail.project.settings.avatar.providerId ?? ""}:${detail.slides.filter((sl) => sl.hidden).length}`
         : "",

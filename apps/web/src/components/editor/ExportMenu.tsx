@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { avatarInVideo } from "@lvs/shared";
+import { presenterOnScene } from "@lvs/shared";
 import type { Asset, CostEstimate, Job } from "@lvs/shared";
 import { AlertTriangle, Download, FileText, Film, Subtitles } from "lucide-react";
 import { useApi, useAssetUrl } from "../../api/context";
@@ -171,10 +171,8 @@ function ExportPanel({ actions, onDone }: { actions: Pick<EditorActions, "enqueu
   // A page with no script cannot get narration: that is the real thing to fix first.
   const noScript = scenes.filter((s) => s.script.status === "missing" || !detail?.scripts[s.id]?.script.trim());
   const audioNotReady = scenes.filter((s) => s.audio.status !== "ready").map((s) => s.index + 1);
-  const avatarNotReady =
-    detail && avatarInVideo(detail.project.settings.avatar)
-      ? scenes.filter((s) => s.avatar.status !== "ready").map((s) => s.index + 1)
-      : [];
+  // Pages that show the presenter (all of them, or the chosen ones) and have no current clip.
+  const avatarNotReady = detail ? scenes.filter((s) => presenterOnScene(detail.project.settings.avatar, s) && s.avatar.status !== "ready").map((s) => s.index + 1) : [];
   const speech = usePendingEstimateState(detail?.project.id, audioNotReady.length > 0 ? "synthesize_speech" : undefined);
   // The avatar job also makes any missing narration first, so its estimate covers both.
   const avatar = usePendingEstimateState(detail?.project.id, avatarNotReady.length > 0 ? "generate_avatar" : undefined);

@@ -1,4 +1,5 @@
 import {
+  presenterOnScene,
   ProjectSettings,
   type Asset,
   type CostEstimate,
@@ -465,6 +466,7 @@ export class MockApiClient implements ApiClient {
         slideId: slide.id,
         index,
         muted: false,
+        presenter: false,
         tailPauseSec: 0.5,
         script: missing(),
         audio: missing(),
@@ -794,7 +796,7 @@ export class MockApiClient implements ApiClient {
           (s) =>
             s.audio.status === "ready" &&
             ["missing", "stale", "failed"].includes(s.avatar.status),
-        ).filter((s) => s.audio.status === "ready");
+        ).filter((s) => s.audio.status === "ready" && presenterOnScene(ps.detail.project.settings.avatar, s));
         return this.perScenePlan(ps, job, "avatar", targets, "產生人像", (s) =>
           this.finishAvatar(ps, s, job.id),
         );
@@ -1153,6 +1155,13 @@ export class MockApiClient implements ApiClient {
     }
     this.touch(ps);
     this.emit(ps, { kind: "project", project });
+    // As the API: 「只在指定頁面」 with nothing chosen starts from the pages that have a clip.
+    if (project.settings.avatar.pages === "chosen" && before.avatar.pages !== "chosen" && !ps.detail.scenes.some((s) => s.presenter)) {
+      for (const scene of ps.detail.scenes.filter((s) => !!s.avatar.assetId)) {
+        scene.presenter = true;
+        this.emit(ps, { kind: "scene", scene });
+      }
+    }
     return clone(project);
   }
 
@@ -1281,6 +1290,19 @@ export class MockApiClient implements ApiClient {
     return clone(slide);
   }
 
+  async setPresenterPages(projectId: string, sceneIds: string[]): Promise<Scene[]> {
+    await this.wait();
+    const ps = this.state(projectId);
+    const chosen = new Set(sceneIds);
+    const changed = ps.detail.scenes.filter((s) => !!s.presenter !== chosen.has(s.id));
+    for (const scene of changed) {
+      scene.presenter = chosen.has(scene.id);
+      this.emit(ps, { kind: "scene", scene });
+    }
+    this.touch(ps);
+    return clone(changed);
+  }
+
   async updateScene(
     projectId: string,
     sceneId: string,
@@ -1290,6 +1312,7 @@ export class MockApiClient implements ApiClient {
     const ps = this.state(projectId);
     const scene = this.scene(ps, sceneId);
     if (req.muted !== undefined) scene.muted = req.muted;
+    if (req.presenter !== undefined) scene.presenter = req.presenter;
     if (req.tailPauseSec !== undefined) scene.tailPauseSec = req.tailPauseSec;
     if (req.avatarLayout === null) delete scene.avatarLayout;
     else if (req.avatarLayout) scene.avatarLayout = req.avatarLayout;
@@ -1450,7 +1473,7 @@ export class MockApiClient implements ApiClient {
       };
     }
     if (type === "generate_avatar") {
-      const pending = scenes.filter((s) => !s.muted && (all || s.avatar.status !== "ready"));
+      const pending = scenes.filter((s) => !s.muted && presenterOnScene(settings.avatar, s) && (all || s.avatar.status !== "ready"));
       const seconds = pending
         .reduce(
           (n, s) =>

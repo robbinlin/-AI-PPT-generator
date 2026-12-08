@@ -61,6 +61,24 @@ def test_pptx_end_to_end_with_soffice(sample_pptx: Path, tmp_path: Path, manifes
     print(f"\npptx end-to-end: {elapsed:.1f}s")
 
 
+def test_slides_hidden_in_powerpoint_are_reported(sample_pptx: Path, tmp_path: Path) -> None:
+    """<p:sld show="0"> comes out as hiddenInSource (the API imports those pages hidden)."""
+    from pptx import Presentation
+
+    prs = Presentation(str(sample_pptx))
+    prs.slides[1]._element.set("show", "0")
+    hidden = tmp_path / "hidden.pptx"
+    prs.save(hidden)
+
+    pages, _ = parse_pptx(hidden)
+    assert [p.hidden_in_source for p in pages] == [False, True, False]
+    assert [p.to_dict()["hiddenInSource"] for p in pages] == [False, True, False]
+    # Every PPTX slide says so either way (a later upload compares the two); a hidden slide's text
+    # and hash are what they would be shown.
+    shown, _ = parse_pptx(sample_pptx)
+    assert [p.hidden_in_source for p in shown] == [False, False, False]
+    assert pages[1].plain_text() == shown[1].plain_text()
+
 def test_pptx_fallback_without_soffice(sample_pptx: Path, tmp_path: Path, no_soffice, manifest_validator, content_validator) -> None:
     manifest_path = parse_file(sample_pptx, tmp_path / "out")
     manifest = validate_output(manifest_path.parent, manifest_validator, content_validator)

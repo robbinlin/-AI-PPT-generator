@@ -4,6 +4,7 @@ import { avatarEngine, estimateCost } from "@lvs/pipeline";
 import {
   audioReady,
   avatarTargets,
+  narrationOnlyTargets,
   narrationSeconds,
   outlineNeedsRegeneration,
   scriptJobReplansOutline,
@@ -90,6 +91,8 @@ export function estimateJob(detail: ProjectDetail, type: JobType, opts: Estimate
     case "generate_avatar": {
       if (!avatarInVideo(s.avatar)) return merge([], 0, 0);
       const targets = avatarTargets(detail, opts);
+      // 「只在指定頁面」: the job also voices the pages without a presenter that still need narration.
+      const narrationOnly = narrationOnlyTargets(detail, opts);
       // Only "fill in what is missing" reuses: a forced estimate prices redoing every clip (what a
       // script or voice change would cost, when the old clips no longer fit).
       const reusable = (sc: ProjectDetail["scenes"][number]) =>
@@ -99,7 +102,7 @@ export function estimateJob(detail: ProjectDetail, type: JobType, opts: Estimate
       const seconds = secondsOf(paid);
       const parts: CostEstimate[] = [];
       // Pages without up-to-date audio get their narration synthesized first, in the same job.
-      const needAudio = paid.filter((sc) => !audioReady(sc));
+      const needAudio = [...paid.filter((sc) => !audioReady(sc)), ...narrationOnly];
       if (needAudio.length) {
         const chars = needAudio.reduce((n, sc) => n + (detail.scripts[sc.id]?.pronunciationText.length ?? 0), 0);
         parts.push(estimateCost("synthesize_speech", { providerId: s.voice.providerId, voiceId: s.voice.voiceId, chars }));
@@ -107,7 +110,11 @@ export function estimateJob(detail: ProjectDetail, type: JobType, opts: Estimate
       if (paid.length || !reused.length) {
         parts.push(estimateCost("generate_avatar", { providerId: s.avatar.providerId ?? "heygen", seconds: Math.ceil(seconds), engine: avatarEngine(s.avatar) }));
       }
-      return { ...merge(parts, targets.length, seconds), ...(reused.length ? { reusedSceneCount: reused.length } : {}) };
+      return {
+        ...merge(parts, targets.length, seconds),
+        ...(reused.length ? { reusedSceneCount: reused.length } : {}),
+        ...(narrationOnly.length ? { narrationOnlySceneCount: narrationOnly.length } : {}),
+      };
     }
     case "translate_script": {
       // Estimated on the SOURCE project: one LLM call per page that has a script, each prompt

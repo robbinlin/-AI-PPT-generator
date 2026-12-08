@@ -426,6 +426,11 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
+  async setPresenterPages(projectId: string, sceneIds: string[]) {
+    const res = await this.json(z.object({ scenes: z.array(Scene) }), "PUT", `/projects/${enc(projectId)}/presenter-pages`, { sceneIds });
+    return res.scenes;
+  }
+
   updateScript(projectId: string, sceneId: string, req: UpdateScriptRequest) {
     return this.json(
       ScriptRevision,

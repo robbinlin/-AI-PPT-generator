@@ -15,6 +15,13 @@
       "when": 1792898336648,
       "tag": "0001_moaning_gambit",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796712889930,
+      "tag": "0002_chubby_exodus",
+      "breakpoints": true
     }
   ]
 }

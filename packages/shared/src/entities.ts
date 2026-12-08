@@ -83,6 +83,11 @@ export const AvatarSettings = z.object({
    */
   avatarSource: z.enum(["photo", "video"]).optional(),
   layout: AvatarLayout.default({}),
+  /**
+   * Which pages show the presenter: every narrated page, or only the pages marked for it
+   * (`Scene.presenter`), e.g. the opening and the summary. The other pages get narration only.
+   */
+  pages: z.enum(["all", "chosen"]).default("all"),
 });
 export type AvatarSettings = z.infer<typeof AvatarSettings>;
 
@@ -207,6 +212,8 @@ export const Scene = z.object({
   muted: z.boolean().default(false),
   /** Overrides project avatar layout for this scene only. */
   avatarLayout: AvatarLayout.optional(),
+  /** This page shows the presenter when the project puts one on chosen pages only (`avatar.pages`). */
+  presenter: z.boolean().default(false),
   /** Overrides project transition for this scene only. */
   transitionIn: Transition.optional(),
   /** Extra hold time after narration ends, in seconds. */
@@ -444,5 +451,7 @@ export const CostEstimate = z.object({
   replansOutline: z.boolean().optional(),
   /** generate_avatar: pages whose clip for exactly this voice and presenter already exists (reused for free). */
   reusedSceneCount: z.number().int().nonnegative().optional(),
+  /** generate_avatar with the presenter on chosen pages only: other pages whose narration the job also makes. */
+  narrationOnlySceneCount: z.number().int().nonnegative().optional(),
 });
 export type CostEstimate = z.infer<typeof CostEstimate>;

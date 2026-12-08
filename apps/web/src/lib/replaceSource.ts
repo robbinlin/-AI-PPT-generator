@@ -6,7 +6,7 @@ import { editorStore } from "../store/editorStore";
 import { validateUpload, type EditorActions } from "../hooks/useEditorActions";
 
 const BLOCKING = new Set(["generate_script", "synthesize_speech", "generate_avatar", "translate_script", "render_video", "parse_document"]);
-import { avatarInVideo } from "@lvs/shared";
+import { presenterOnScene } from "@lvs/shared";
 
 /**
  * Asks before a new upload replaces the deck (a finished step looks like "look back", not "redo").
@@ -23,7 +23,7 @@ export function confirmReplaceSource(detail: ProjectDetail | null | undefined): 
     return Promise.resolve(false);
   }
   // Finished presenters were paid for: say how many are at stake, and that this can't be undone.
-  const paid = avatarInVideo(detail.project.settings.avatar) ? detail.scenes.filter((s) => s.avatar.status === "ready").length : 0;
+  const paid = detail.scenes.filter((s) => presenterOnScene(detail.project.settings.avatar, s) && s.avatar.status === "ready").length;
   return confirmAction({
     title: t.upload.replaceTitle,
     lines: [

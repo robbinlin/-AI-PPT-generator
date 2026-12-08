@@ -110,6 +110,7 @@ export function PageList({ actions }: PageListProps) {
                       onSelect={() => scene && select(scene.id)}
                       onToggleHidden={() => void actions.setHidden(slide.id, !slide.hidden)}
                       onToggleMuted={() => scene && void actions.updateScene(scene.id, { muted: !scene.muted })}
+                      onTogglePresenter={() => scene && void actions.updateScene(scene.id, { presenter: !scene.presenter })}
                     />
                   );
                 })}
@@ -139,6 +140,7 @@ interface SortablePageProps {
   onSelect: () => void;
   onToggleHidden: () => void;
   onToggleMuted: () => void;
+  onTogglePresenter: () => void;
 }
 
 function SortablePage({ projectId, ...rest }: SortablePageProps) {

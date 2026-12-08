@@ -71,7 +71,8 @@ export function renderInputHash(args: {
   const av = args.settings.avatar;
   // The presenter appears (clip, or the slide framed for it) only with a character chosen and the
   // layout visible — exactly renderVideo's conditions.
-  const shown = (s: Scene) => av.enabled && !!av.avatarId && (s.avatarLayout ?? av.layout).visible;
+  // (and, with the presenter on chosen pages only, the page being one of them)
+  const shown = (s: Scene) => av.enabled && !!av.avatarId && (s.avatarLayout ?? av.layout).visible && (av.pages !== "chosen" || s.presenter);
   return pipeline.renderInputHash({
     // What the render really draws (services/generation.ts renderVideo): the presenter clip only
     // when the presenter is on and the clip is ready, and the layout every page uses.

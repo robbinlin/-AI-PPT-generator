@@ -118,7 +118,8 @@ export const parseDocument: JobHandler<{ type: "parse_document"; sourceDocumentI
             imageAssetId: c.imageAssetId,
             thumbnailAssetId: c.thumbnailAssetId,
             content: c.page.content,
-            hidden: false,
+            // A slide hidden in PowerPoint starts hidden here too (the user can show it again).
+            hidden: c.page.content.hiddenInSource === true,
           })
           .returning();
         insertedSlides.push(row!);
@@ -172,8 +173,18 @@ export const parseDocument: JobHandler<{ type: "parse_document"; sourceDocumentI
           const titled = !!titleOf(was?.content) || !!titleOf(slide.content);
           const sameSlide =
             m.kind === "same" || (titled ? titleOf(was?.content) === titleOf(slide.content) : created.length === oldSlides.filter((o) => o.pageNumber < KEPT_PAGE_BASE).length);
-          if (was?.hidden && was.pageNumber < KEPT_PAGE_BASE && sameSlide) {
-            const [h] = await tx.update(slides).set({ hidden: true }).where(eq(slides.id, slide.id)).returning();
+          // The same page as before keeps what the user chose here (hidden or shown), unless the deck
+          // itself changed its mind since the last upload (hidden or shown again in PowerPoint). A deck
+          // imported before 「hidden in PowerPoint」 was recorded has nothing to compare: the user's
+          // choice stays, so pages that already have narration are not switched off by a re-upload.
+          const inDeck = slide.content.hiddenInSource === true;
+          const inDeckBefore = was?.content.hiddenInSource;
+          let hidden = inDeck;
+          if (was && was.pageNumber < KEPT_PAGE_BASE && sameSlide) {
+            hidden = typeof inDeckBefore === "boolean" && inDeckBefore !== inDeck ? inDeck : was.hidden;
+          }
+          if (hidden !== slide.hidden) {
+            const [h] = await tx.update(slides).set({ hidden }).where(eq(slides.id, slide.id)).returning();
             insertedSlides[i] = h!;
           }
           const staleScript: SceneAssetState =
@@ -255,7 +266,9 @@ export const parseDocument: JobHandler<{ type: "parse_document"; sourceDocumentI
 
     ctx.publish({ kind: "slides", slides: newSlides.map(toSlide), scenes: newScenes.map(toScene) });
     await ctx.emit(1, "完成");
-    return { pageCount: newSlides.length, warnings: manifest.meta.warnings, converter: manifest.meta.converter };
+    // Pages that are off because the deck hides them: the editor says so, or they look lost.
+    const hiddenFromSource = newSlides.filter((s) => s.hidden && s.content.hiddenInSource === true).length;
+    return { pageCount: newSlides.length, hiddenFromSource, warnings: manifest.meta.warnings, converter: manifest.meta.converter };
   } catch (err) {
     const cancelled = ctx.signal.aborted || (err as Error).name === "AbortError";
     // A server shutdown re-queues the job: the deck is waiting again, not stopped.

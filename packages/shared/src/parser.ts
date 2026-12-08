@@ -72,6 +72,11 @@ export const SlideContent = z.object({
   widthPt: z.number().positive(),
   heightPt: z.number().positive(),
   renderFidelity: RenderFidelity,
+  /**
+   * PPTX only: whether the slide is marked hidden in PowerPoint. Such pages are imported hidden.
+   * Absent for PDFs and for decks imported before this was recorded.
+   */
+  hiddenInSource: z.boolean().optional(),
 });
 export type SlideContent = z.infer<typeof SlideContent>;
 

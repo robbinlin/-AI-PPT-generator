@@ -4,7 +4,7 @@ import { useApi } from "../api/context";
 import { errorMessage, type EstimateType } from "../api/types";
 import { fmt, t } from "../i18n";
 import { requestNotifyPermission } from "../lib/notify";
-import { avatarInVideo } from "@lvs/shared";
+import { avatarInVideo, presenterOnScene } from "@lvs/shared";
 import {
   type AvatarLoss,
   confirmContent,
@@ -87,7 +87,7 @@ export function useEditorActions() {
       if (!detail || !isForced(req) || (req.type !== "synthesize_speech" && req.type !== "generate_script")) return undefined;
       if (!avatarInVideo(detail.project.settings.avatar)) return undefined;
       const only = requestedScenes(req);
-      const hit = visibleScenes(detail).filter((s) => !s.muted && s.avatar.status === "ready" && (!only || only.includes(s.id)));
+      const hit = visibleScenes(detail).filter((s) => !s.muted && presenterOnScene(detail.project.settings.avatar, s) && s.avatar.status === "ready" && (!only || only.includes(s.id)));
       if (!hit.length) return undefined;
       let redo: CostEstimate | undefined;
       try {
@@ -221,7 +221,7 @@ export function useEditorActions() {
       if (!detail) return false;
       const previous = pickLike(settings as Record<string, unknown>, detail.project.settings as unknown as Record<string, unknown>) as SettingsPatch;
       const scenes = visibleScenes(detail).filter((s) => !s.muted);
-      const avatarReady = impact === "none" || !avatarInVideo(detail.project.settings.avatar) ? [] : scenes.filter((s) => s.avatar.status === "ready");
+      const avatarReady = impact === "none" || !avatarInVideo(detail.project.settings.avatar) ? [] : scenes.filter((s) => presenterOnScene(detail.project.settings.avatar, s) && s.avatar.status === "ready");
       const audioReady = impact === "audio" ? scenes.filter((s) => s.audio.status === "ready") : [];
       if (avatarReady.length > 0) {
         // The estimate is priced with the current settings: right for a new look or voice, wrong
@@ -376,6 +376,17 @@ export function useEditorActions() {
           return true;
         } catch (err) {
           failed(fmt(t.actionFailed.page, { n: pageNo(sceneId) }), err);
+          return false;
+        }
+      },
+
+      /** 「只在指定頁面」: exactly these pages show the presenter. */
+      async setPresenterPages(sceneIds: string[]): Promise<boolean> {
+        try {
+          for (const scene of await api.setPresenterPages(projectId(), sceneIds)) store().upsertScene(scene);
+          return true;
+        } catch (err) {
+          failed(t.actionFailed.presenterPages, err);
           return false;
         }
       },

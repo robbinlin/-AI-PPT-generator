@@ -43,6 +43,7 @@ export function makeScene(projectId: string, slide: Slide, overrides: Partial<Sc
     slideId: slide.id,
     index: slide.index,
     muted: false,
+    presenter: false,
     tailPauseSec: 0.5,
     script: { status: "missing" },
     audio: { status: "missing" },

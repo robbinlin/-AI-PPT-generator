@@ -3,6 +3,7 @@
  * estimate so "what clicking the button costs" is computed from exactly the same selection.
  */
 import type { ProjectDetail, Scene } from "@lvs/shared";
+import { presenterOnScene } from "@lvs/shared";
 import { outlineInputHash, selectScenesToProcess } from "./hashes.js";
 
 export interface SelectionOptions {
@@ -98,11 +99,28 @@ export function speechTargets(detail: ProjectDetail, opts: SelectionOptions = {}
 
 export const audioReady = (s: Scene): boolean => s.audio.status === "ready" && !!s.audio.assetId;
 
+/** Narrated pages that show the presenter: all of them, or the chosen ones (「只在指定頁面」). */
+export function presenterCandidates(detail: ProjectDetail): Scene[] {
+  return narratedCandidates(detail).filter((s) => presenterOnScene(detail.project.settings.avatar, s));
+}
+
 /** A scene without up-to-date audio needs a new avatar clip too (the audio will be redone first). */
 export function avatarTargets(detail: ProjectDetail, opts: SelectionOptions = {}): Scene[] {
-  return selectScenesToProcess(narratedCandidates(detail), opts.sceneIds, !!opts.force, (s) => (audioReady(s) ? s.avatar.status : "stale")).filter(
+  return selectScenesToProcess(presenterCandidates(detail), opts.sceneIds, !!opts.force, (s) => (audioReady(s) ? s.avatar.status : "stale")).filter(
     (s) => !doneBy(opts.jobId, s.avatar),
   );
+}
+
+/**
+ * With the presenter on chosen pages only, generate_avatar also voices the other pages that still
+ * need narration, so the one job leaves the whole project ready to export. Never forced: redoing
+ * narration that is current is 「重新產生語音」's job.
+ */
+export function narrationOnlyTargets(detail: ProjectDetail, opts: SelectionOptions = {}): Scene[] {
+  const avatar = detail.project.settings.avatar;
+  if (avatar.pages !== "chosen") return [];
+  const others = narratedCandidates(detail).filter((s) => !presenterOnScene(avatar, s));
+  return selectScenesToProcess(others, opts.sceneIds, false, (s) => s.audio.status).filter((s) => !doneBy(opts.jobId, s.audio));
 }
 
 /** Narration seconds of a scene: real audio when ready, else the script's estimate, else chars / 4.5. */

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
-import { avatarInVideo, effectiveReadings, usesGlossaryTerm } from "@lvs/shared";
+import { effectiveReadings, presenterOnScene, usesGlossaryTerm } from "@lvs/shared";
 import type { ScriptRevision } from "@lvs/shared";
 import { AlertTriangle, ChevronRight, Redo2, Undo2, Volume2, VolumeX, WandSparkles } from "lucide-react";
 import type { EditorActions } from "../../hooks/useEditorActions";
@@ -48,7 +48,7 @@ export function ScriptPanel({ actions }: ScriptPanelProps) {
   // The server's price for redoing this page's avatar, so every screen shows the same number
   // (the local table is only a fallback while it loads). Hooks first, before the early return.
   const av = detail?.project.settings.avatar;
-  const paidAvatarReady = !!scene && !!av && av.enabled && !!av.avatarId && av.providerId !== "local" && !scene.muted && scene.avatar.status === "ready";
+  const paidAvatarReady = !!scene && !!av && presenterOnScene(av, scene) && av.providerId !== "local" && !scene.muted && scene.avatar.status === "ready";
   const serverRedo = usePendingEstimate(paidAvatarReady ? detail?.project.id : undefined, "generate_avatar", `${av?.avatarId}:${scene?.durationSec}`, "all", scene ? [scene.id] : undefined);
   // Whether 「AI 重寫本頁」 would plan a new outline first (the server decides, as the job will).
   const rewriteEstimate = usePendingEstimate(
@@ -91,7 +91,8 @@ export function ScriptPanel({ actions }: ScriptPanelProps) {
   // A hidden page is not in the video: never offer to pay for its narration or presenter.
   const hidden = detail.slides.find((sl) => sl.id === scene.slideId)?.hidden ?? false;
   const audioNeeds = !hidden && !scene.muted && !!revision && (needs(scene.audio) || scene.audio.status === "missing");
-  const avatarOn = avatarInVideo(settings.avatar);
+  // This page shows the presenter (with 「只在指定頁面」, only when it is one of the chosen pages).
+  const avatarOn = presenterOnScene(settings.avatar, scene);
   // Video exported and current: a page without a presenter was left that way on purpose (no to-do).
   const projectDone = isProjectDone(detail);
   const avatarNeeds = !hidden && avatarOn && !scene.muted && !!revision && (needs(scene.avatar) || (scene.avatar.status === "missing" && !projectDone));
@@ -105,7 +106,8 @@ export function ScriptPanel({ actions }: ScriptPanelProps) {
     const p = j.payload as { sceneIds?: string[]; force?: boolean };
     if (p.sceneIds?.length) return p.sceneIds.includes(scene.id);
     if (hidden || scene.muted) return false;
-    const field = j.type === "synthesize_speech" ? scene.audio : scene.avatar;
+    // A presenter job on a page without one only makes its narration.
+    const field = j.type === "synthesize_speech" || !avatarOn ? scene.audio : scene.avatar;
     return !!p.force || field.status !== "ready";
   });
   const redoCost = serverRedo

@@ -13,7 +13,7 @@ import { getProjectDetail } from "../../services/projects.js";
 import { createScriptRevision } from "../../services/scripts.js";
 import { throwIfAborted, type JobContext, type JobHandler } from "../context.js";
 import { audioInputHash, avatarInputHash, outlineInputHash, renderInputHash, scriptInputHash } from "../hashes.js";
-import { audioReady, avatarTargets, doneBy, narratedCandidates, pageList, pageNo, scriptJobReplansOutline, scriptTargets, speechTargets, visibleScenesOf } from "../plan.js";
+import { audioReady, avatarTargets, doneBy, narratedCandidates, narrationOnlyTargets, pageList, pageNo, scriptJobReplansOutline, scriptTargets, speechTargets, visibleScenesOf } from "../plan.js";
 
 async function loadDetail(ctx: JobContext) {
   const [project] = await ctx.db.select().from(projects).where(eq(projects.id, ctx.job.projectId)).limit(1);
@@ -302,7 +302,9 @@ export function makeGenerationHandlers(seams: GenerationSeams) {
     // Every narrated page with a script is a candidate; pages whose audio is missing or stale
     // get it synthesized first, so "產生人像" never silently skips them.
     const candidates = narratedCandidates(detail);
-    const targets = avatarTargets(detail, { sceneIds: ctx.job.payload.sceneIds, force: ctx.job.payload.force, jobId: ctx.job.id });
+    const select = { sceneIds: ctx.job.payload.sceneIds, force: ctx.job.payload.force, jobId: ctx.job.id };
+    // 「只在指定頁面」: the pages without a presenter get their narration here too (narrationOnlyTargets).
+    const targets = [...avatarTargets(detail, select), ...narrationOnlyTargets(detail, select)].sort((a, b) => a.index - b.index);
     const plan = progressPlan(candidates, targets, narrationWeight(detail));
     let synthesized = 0;
     let reused = 0;
@@ -318,8 +320,12 @@ export function makeGenerationHandlers(seams: GenerationSeams) {
       if (!s.avatar.enabled) throw new NonRetryableJobError(AVATAR_DISABLED);
       if (!s.avatar.providerId || !s.avatar.avatarId) throw new NonRetryableJobError(AVATAR_NOT_SELECTED);
       if (!avatarInVideo(s.avatar)) throw new NonRetryableJobError(AVATAR_HIDDEN);
-      const scene = avatarTargets(now.detail, { sceneIds: [sceneId], force: ctx.job.payload.force, jobId: ctx.job.id })[0];
-      return scene ? { detail: now.detail, scene, settings: s } : undefined;
+      const one = { sceneIds: [sceneId], force: ctx.job.payload.force, jobId: ctx.job.id };
+      const scene = avatarTargets(now.detail, one)[0];
+      if (scene) return { detail: now.detail, scene, settings: s, clip: true };
+      // No presenter on this page (any more): it may still need its narration.
+      const spoken = narrationOnlyTargets(now.detail, one)[0];
+      return spoken ? { detail: now.detail, scene: spoken, settings: s, clip: false } : undefined;
     };
     for (const target of targets) {
       throwIfAborted(ctx.signal);
@@ -327,6 +333,13 @@ export function makeGenerationHandlers(seams: GenerationSeams) {
       let now = await current(target.id);
       if (!now) {
         await ctx.emit(plan.finish(target), `第 ${n} 頁已不需要產生人像`);
+        continue;
+      }
+      if (!now.clip) {
+        await ctx.emit(plan.start(target), `正在產生第 ${n} 頁語音`);
+        await speakScene(ctx, now.detail, now.scene, (stage, message) => ctx.emit(plan.within(target, stage), `第 ${n} 頁：${message}`));
+        synthesized++;
+        await ctx.emit(plan.finish(target), `第 ${n} 頁語音完成（這一頁不放人像）`);
         continue;
       }
       // Share of this page's progress spent on speech when it has to be synthesized first.
@@ -338,7 +351,7 @@ export function makeGenerationHandlers(seams: GenerationSeams) {
         synthesized++;
         // Read again after the speech: the presenter may have changed while it was being made.
         now = await current(target.id);
-        if (!now) {
+        if (!now?.clip) {
           await ctx.emit(plan.finish(target), `第 ${n} 頁已不需要產生人像`);
           continue;
         }

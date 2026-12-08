@@ -1,4 +1,4 @@
-import { avatarInVideo, fittedSlideScale, SLIDE_INSET, ttsSpeedRange } from "@lvs/shared";
+import { avatarInVideo, fittedSlideScale, presenterOnScene, SLIDE_INSET, ttsSpeedRange } from "@lvs/shared";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Ban, Check, ChevronDown, Loader2, Pencil, Play, Plus, RotateCcw, Search, Square, Trash2, UserRound } from "lucide-react";
 import type { AvatarLayout, AvatarSettings, Project, ProviderInfo, SubtitleSettings, SubtitleStyle, UpdateProjectRequest, VoiceSettings } from "@lvs/shared";
@@ -8,6 +8,7 @@ import { errorMessage, type AvatarOption, type VoiceOption } from "../../api/typ
 import type { EditorActions } from "../../hooks/useEditorActions";
 import { avatarImageUrl, invalidateAvatars, useStudioLists } from "../../hooks/useStudioLists";
 import { fmt, t } from "../../i18n";
+import { pageRanges, visibleScenes } from "../../lib/settingsImpact";
 import { LAYOUT_PRESETS, matchLayoutPreset, matchSubtitlePreset, SUBTITLE_PRESETS, subtitleCss } from "../../lib/studioPresets";
 import { useEditor } from "../../store/editorStore";
 import { confirmAction } from "../../store/confirmStore";
@@ -24,7 +25,7 @@ const GALLERY_COUNT = 10;
 /** Voice fields that change the audio (and with it every avatar clip lip-synced to it). */
 const VOICE_AUDIO_KEYS: (keyof VoiceSettings)[] = ["providerId", "voiceId", "speed", "sentencePauseSec", "pronunciationDictionaryId"];
 
-export function StudioPanel({ actions }: { actions: Pick<EditorActions, "updateProject" | "changeSettings"> }) {
+export function StudioPanel({ actions }: { actions: Pick<EditorActions, "updateProject" | "changeSettings" | "updateScene" | "setPresenterPages"> }) {
   const project = useEditor((s) => s.detail?.project);
   const { providers, voices, setVoices, avatars, setAvatars, avatarsLoading, missingVoice, missingAvatar } = useStudioLists(project, actions);
   if (!project) return null;
@@ -56,6 +57,7 @@ export function StudioPanel({ actions }: { actions: Pick<EditorActions, "updateP
       )}
       <AvatarSection project={project} providers={providers} avatars={avatars} loading={avatarsLoading} setAvatars={setAvatars} setAvatar={setAvatar} />
       <LayoutSection project={project} setLayout={setLayout} setAvatar={setAvatar} patch={patch} />
+      {avatarInVideo(s.avatar) && <PresenterPagesSection project={project} setAvatar={setAvatar} actions={actions} />}
       <VoiceSection project={project} providers={providers} voices={voices} setVoices={setVoices} setVoice={setVoice} />
       <SubtitleSection project={project} setSubtitles={setSubtitles} setStyle={setStyle} />
     </div>
@@ -653,6 +655,84 @@ function LayoutSection({
  * a circle crops to the face, a half-body box shows much more than the face.
  */
 /** Frame width / height of a project aspect ratio such as "16:9". */
+/**
+ * Which pages show the presenter: every narrated page, or only the ones picked here (e.g. the opening
+ * and the summary). The other pages get narration and the slide at full size; no clip is made or paid
+ * for them.
+ */
+function PresenterPagesSection({
+  project,
+  setAvatar,
+  actions,
+}: {
+  project: Project;
+  setAvatar: (p: Partial<AvatarSettings>) => unknown;
+  actions: Pick<EditorActions, "updateScene" | "setPresenterPages">;
+}) {
+  const detail = useEditor((st) => st.detail);
+  const avatar = project.settings.avatar;
+  const chosen = avatar.pages === "chosen";
+  // Pages that can show a presenter at all: in the video and narrated.
+  const pages = useMemo(() => (detail ? visibleScenes(detail).filter((sc) => !sc.muted) : []), [detail]);
+  const on = pages.filter((sc) => sc.presenter);
+  const clips = pages.filter((sc) => !sc.presenter && sc.avatar.status === "ready").length;
+  const pill = (active: boolean) =>
+    `rounded-full border px-2.5 py-1 text-xs transition-colors ${active ? "border-accent-400 bg-accent-500/15 text-accent-100" : "border-neutral-700 text-neutral-300 hover:border-neutral-500"}`;
+  const quick = "rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:border-neutral-500 disabled:opacity-40";
+  return (
+    <Section title={t.studio.presenterPages}>
+      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={t.studio.presenterPages} data-testid="presenter-pages-mode">
+        <button type="button" role="radio" aria-checked={!chosen} className={pill(!chosen)} onClick={() => chosen && void setAvatar({ pages: "all" })}>
+          {t.studio.presenterAll}
+        </button>
+        <button type="button" role="radio" aria-checked={chosen} className={pill(chosen)} onClick={() => !chosen && void setAvatar({ pages: "chosen" })}>
+          {t.studio.presenterChosen}
+        </button>
+      </div>
+      {chosen && (
+        <>
+          <p className="text-xs text-neutral-400" data-testid="presenter-pages-count">
+            {on.length ? fmt(t.studio.presenterCount, { n: on.length, total: pages.length, pages: pageRanges(on.map((sc) => sc.index + 1)) }) : t.studio.presenterNone}
+          </p>
+          <div className="flex max-h-40 flex-wrap gap-1 overflow-y-auto" role="group" aria-label={t.studio.presenterPick} data-testid="presenter-page-chips">
+            {pages.map((sc) => (
+              <button
+                key={sc.id}
+                type="button"
+                aria-pressed={!!sc.presenter}
+                aria-label={fmt(t.editor.pageOf, { n: sc.index + 1 })}
+                title={sc.presenter ? t.pageList.presenterOff : t.pageList.presenterOn}
+                onClick={() => void actions.updateScene(sc.id, { presenter: !sc.presenter })}
+                className={`h-7 min-w-8 rounded border px-1.5 text-xs tabular-nums ${
+                  presenterOnScene(avatar, sc) ? "border-accent-400 bg-accent-500/20 text-accent-100" : "border-neutral-700 text-neutral-400 hover:border-neutral-500"
+                }`}
+              >
+                {sc.index + 1}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <button type="button" className={quick} disabled={!pages.length} onClick={() => pages[0] && void actions.setPresenterPages([pages[0].id])}>
+              {t.studio.presenterFirst}
+            </button>
+            <button type="button" className={quick} disabled={pages.length < 2} onClick={() => void actions.setPresenterPages([pages[0]!.id, pages[pages.length - 1]!.id])}>
+              {t.studio.presenterFirstLast}
+            </button>
+            <button type="button" className={quick} disabled={!pages.length || on.length === pages.length} onClick={() => void actions.setPresenterPages(pages.map((sc) => sc.id))}>
+              {t.studio.presenterSelectAll}
+            </button>
+            <button type="button" className={quick} disabled={!on.length} onClick={() => void actions.setPresenterPages([])}>
+              {t.studio.presenterClear}
+            </button>
+          </div>
+          <p className="text-xs text-neutral-400">{t.studio.presenterChosenHint}</p>
+          {clips > 0 && <p className="text-xs text-neutral-400">{fmt(t.studio.presenterKeptClips, { n: clips })}</p>}
+        </>
+      )}
+    </Section>
+  );
+}
+
 function frameRatio(aspect: string | undefined): number {
   const [w, h] = (aspect ?? "16:9").split(":").map(Number);
   return w && h ? w / h : 16 / 9;

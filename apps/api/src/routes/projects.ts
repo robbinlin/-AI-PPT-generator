@@ -16,6 +16,7 @@ import {
   ReorderSlidesRequest,
   UpdateGlossaryRequest,
   UpdateProjectRequest,
+  SetPresenterPagesRequest,
   UpdateSceneRequest,
   UpdateScriptRequest,
 } from "@lvs/shared";
@@ -166,7 +167,37 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext): Prom
       .returning();
     const project = toProject(row!);
     ctx.bus.publish(project.id, { kind: "project", project });
+    // Switching to 「只在指定頁面」 with nothing chosen yet: start from the pages that already have a
+    // presenter clip (what the user made so far is what they meant), so nothing made is dropped.
+    if (settings.avatar.pages === "chosen" && current.settings.avatar.pages !== "chosen") {
+      const rows = await db.select().from(scenes).where(eq(scenes.projectId, project.id));
+      if (!rows.some((r) => r.presenter)) {
+        const withClip = rows.filter((r) => !!r.avatar.assetId).map((r) => r.id);
+        if (withClip.length) {
+          const updated = await db.update(scenes).set({ presenter: true }).where(inArray(scenes.id, withClip)).returning();
+          for (const r of updated) ctx.bus.publish(project.id, { kind: "scene", scene: toScene(r) });
+        }
+      }
+    }
     return project;
+  });
+
+  // The pages that show the presenter, set in one step (全選／清除／只放第一頁).
+  app.put<{ Params: { id: string } }>("/projects/:id/presenter-pages", async (req) => {
+    const { ownerId } = ctx.auth.resolve(req);
+    const project = await requireProject(db, ownerId, req.params.id);
+    const body = parse(SetPresenterPagesRequest, req.body);
+    const rows = await db.select().from(scenes).where(eq(scenes.projectId, project.id));
+    const chosen = new Set(body.sceneIds);
+    const on = rows.filter((r) => chosen.has(r.id) && !r.presenter).map((r) => r.id);
+    const off = rows.filter((r) => !chosen.has(r.id) && r.presenter).map((r) => r.id);
+    const updated = await db.transaction(async (tx) => [
+      ...(on.length ? await tx.update(scenes).set({ presenter: true }).where(inArray(scenes.id, on)).returning() : []),
+      ...(off.length ? await tx.update(scenes).set({ presenter: false }).where(inArray(scenes.id, off)).returning() : []),
+    ]);
+    const changed = updated.map(toScene);
+    for (const scene of changed) ctx.bus.publish(project.id, { kind: "scene", scene });
+    return { scenes: changed };
   });
 
   app.delete<{ Params: { id: string } }>("/projects/:id", async (req, reply) => {
@@ -350,6 +381,7 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext): Prom
     const set: Partial<typeof scenes.$inferInsert> = {};
     if (body.muted !== undefined) set.muted = body.muted;
     if (body.avatarLayout !== undefined) set.avatarLayout = body.avatarLayout;
+    if (body.presenter !== undefined) set.presenter = body.presenter;
     if (body.transitionIn !== undefined) set.transitionIn = body.transitionIn;
     if (body.tailPauseSec !== undefined) set.tailPauseSec = body.tailPauseSec;
     const [row] = await db.update(scenes).set(set).where(eq(scenes.id, req.params.sceneId)).returning();

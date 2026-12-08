@@ -1,4 +1,4 @@
-import { avatarInVideo } from "@lvs/shared";
+import { avatarInVideo, presenterOnScene } from "@lvs/shared";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { arrayMove, horizontalListSortingStrategy, SortableContext, sortableKeyboardCoordinates, useSortable } from "@dnd-kit/sortable";
@@ -208,7 +208,7 @@ function TimelineView({ actions }: { actions: Pick<EditorActions, "reorder" | "u
           {avatarInVideo(detail.project.settings.avatar) && (
             <TrackRow label={t.timeline.avatar} height={TRACK_H.avatar}>
               {model.blocks.map((b) => (
-                <StatusBar key={b.scene.id} block={b} pxPerSec={pxPerSec} status={b.scene.avatar.status} />
+                presenterOnScene(detail.project.settings.avatar, b.scene) ? <StatusBar key={b.scene.id} block={b} pxPerSec={pxPerSec} status={b.scene.avatar.status} /> : null
               ))}
             </TrackRow>
           )}

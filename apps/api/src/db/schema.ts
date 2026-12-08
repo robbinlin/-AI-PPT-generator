@@ -122,6 +122,7 @@ export const scenes = pgTable(
     index: integer("index").notNull(),
     muted: boolean("muted").notNull().default(false),
     avatarLayout: jsonb("avatar_layout").$type<AvatarLayout>(),
+    presenter: boolean("presenter").notNull().default(false),
     transitionIn: text("transition_in"),
     tailPauseSec: real("tail_pause_sec").notNull().default(0.5),
     scriptRevisionId: uuid("script_revision_id"),

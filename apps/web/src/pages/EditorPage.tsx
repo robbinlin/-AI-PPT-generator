@@ -120,6 +120,12 @@ export function EditorPage() {
       // Also when it failed or was stopped: the server then shows the deck still in place.
       if (event.kind === "job" && event.job.type === "parse_document" && ["succeeded", "failed", "cancelled"].includes(event.job.status)) {
         void refresh().catch(() => undefined);
+        // Slides hidden in PowerPoint come in hidden: say so, or the deck seems to have lost pages.
+        const hiddenFromSource = Number((event.job.result as { hiddenFromSource?: number } | undefined)?.hiddenFromSource ?? 0);
+        if (event.job.status === "succeeded" && hiddenFromSource > 0 && !announced.has(event.job.id)) {
+          announced.add(event.job.id);
+          toast(fmt(t.upload.hiddenFromSource, { n: hiddenFromSource }), "info", undefined, 20_000);
+        }
       }
       // A failed job otherwise only shows in the jobs drawer, which reads as "nothing happened".
       if (event.kind === "job" && event.job.status === "failed" && !announced.has(event.job.id)) {

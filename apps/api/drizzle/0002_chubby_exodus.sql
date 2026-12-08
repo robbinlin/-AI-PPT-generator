@@ -1,0 +1,1 @@
+ALTER TABLE "scenes" ADD COLUMN "presenter" boolean DEFAULT false NOT NULL;

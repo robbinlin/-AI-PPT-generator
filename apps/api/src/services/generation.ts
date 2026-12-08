@@ -496,8 +496,12 @@ export function createGenerationSeams(deps: GenerationDeps): GenerationSeams {
         // A provider that reported 0 (or nothing usable) is treated as unknown, not as a 0 s page.
         const narration = s.muted ? MUTED_SCENE_SEC : positiveOr(audio?.durationSec, positiveOr(s.durationSec, 0));
         const durationSec = Math.max(0.5, narration + s.tailPauseSec);
-        const avatarAsset = settings.avatar.enabled && !s.muted && s.avatar.status === "ready" && s.avatar.assetId ? assetMap.get(s.avatar.assetId) : undefined;
-        const layout = s.avatarLayout ?? settings.avatar.layout;
+        // 「只在指定頁面」: a page that is not chosen is the slide alone, at full size (a clip it still
+        // has from before is left out).
+        const presenterHere = settings.avatar.pages !== "chosen" || s.presenter;
+        const avatarAsset =
+          settings.avatar.enabled && presenterHere && !s.muted && s.avatar.status === "ready" && s.avatar.assetId ? assetMap.get(s.avatar.assetId) : undefined;
+        const layout = presenterHere ? (s.avatarLayout ?? settings.avatar.layout) : { ...(s.avatarLayout ?? settings.avatar.layout), visible: false };
         const chroma = avatarAsset?.producedBy.providerId ? CHROMA_KEY_BY_PROVIDER[avatarAsset.producedBy.providerId] : undefined;
         // Cues built for another line width are re-wrapped (free; a width change alone needs no
         // new speech). At the width they were built for they are used as they are.

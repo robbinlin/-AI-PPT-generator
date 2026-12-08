@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { avatarInVideo } from "@lvs/shared";
+import { avatarInVideo, presenterOnScene } from "@lvs/shared";
 import { Check, ChevronRight, Download } from "lucide-react";
 import type { ProjectDetail } from "@lvs/shared";
 import type { EstimateType } from "../../api/types";
@@ -59,7 +59,9 @@ export function buildSteps(detail: ProjectDetail, uploading = false): { steps: S
   };
   const audioCount = countReady(spoken, "audio");
   const avatarOn = avatarInVideo(detail.project.settings.avatar);
-  const avatarCount = countReady(spoken, "avatar");
+  // 「只在指定頁面」: only the chosen pages count.
+  const presenterPages = spoken.filter((s) => presenterOnScene(detail.project.settings.avatar, s));
+  const avatarCount = countReady(presenterPages, "avatar");
   const video = latestProjectAsset(detail.assets, detail.scenes, "video");
   const videoCurrent = isVideoCurrent(detail.currentRenderHashes, video);
   const hasSlides = detail.slides.length > 0;
@@ -74,7 +76,7 @@ export function buildSteps(detail: ProjectDetail, uploading = false): { steps: S
       id: "avatar",
       done: avatarOn && hasSlides && avatarCount.done === avatarCount.total,
       // No narrated page (all muted) means no presenter clip either.
-      skipped: !avatarOn || spoken.length === 0,
+      skipped: !avatarOn || presenterPages.length === 0,
       busy: busy("generate_avatar"),
       count: avatarOn ? avatarCount : undefined,
       tab: "studio",
@@ -110,7 +112,7 @@ export function StepBar({ actions }: { actions: EditorActions }) {
   const costType = plan?.next ? COST_TYPE[plan.next.id] : undefined;
   // The price follows every status or settings change.
   const revision = detail
-    ? detail.scenes.map((s) => `${s.script.status}${s.audio.status}${s.avatar.status}${s.muted}`).join("") + JSON.stringify(detail.project.settings)
+    ? detail.scenes.map((s) => `${s.script.status}${s.audio.status}${s.avatar.status}${s.muted}${s.presenter}`).join("") + JSON.stringify(detail.project.settings)
     : "";
   // The script step only writes pages without a script, so its price covers just those.
   const missingScripts = detail && costType === "generate_script" ? visibleScenes(detail).filter((s) => s.script.status === "missing" || s.script.status === "failed").map((s) => s.id) : undefined;

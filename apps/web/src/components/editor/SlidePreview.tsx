@@ -46,7 +46,8 @@ function SlidePreviewView({
   const [draft, setDraft] = useState<AvatarLayout | null>(null);
   useEffect(() => setDraft(null), [saved]);
   const layout = draft ?? saved;
-  const showAvatar = avatar.enabled && layout.visible;
+  // 「只在指定頁面」: a page that is not chosen is the slide alone, as in the video.
+  const showAvatar = avatar.enabled && layout.visible && (avatar.pages !== "chosen" || !!scene?.presenter);
   const slideRect = slideBox(showAvatar ? layout : undefined, ratio);
   const cue = subtitleIsCue ? (subtitleText ?? "") : firstSubtitleCue(subtitleText, subtitles.style.maxCharsPerLine);
 

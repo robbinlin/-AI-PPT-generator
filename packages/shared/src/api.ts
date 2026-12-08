@@ -86,10 +86,15 @@ export type ProjectDetail = z.infer<typeof ProjectDetail>;
 export const UpdateSceneRequest = z.object({
   muted: z.boolean().optional(),
   avatarLayout: AvatarLayout.nullable().optional(),
+  presenter: z.boolean().optional(),
   transitionIn: Transition.nullable().optional(),
   tailPauseSec: z.number().min(0).max(MAX_TAIL_PAUSE_SEC).optional(),
 });
 export type UpdateSceneRequest = z.infer<typeof UpdateSceneRequest>;
+
+/** The pages that show the presenter (「只在指定頁面」): these scenes are marked, every other one unmarked. */
+export const SetPresenterPagesRequest = z.object({ sceneIds: z.array(Id).max(2000) });
+export type SetPresenterPagesRequest = z.infer<typeof SetPresenterPagesRequest>;
 
 export const UpdateScriptRequest = z.object({
   script: z.string().max(5000),

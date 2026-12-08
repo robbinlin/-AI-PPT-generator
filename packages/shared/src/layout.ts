@@ -97,3 +97,15 @@ export function subtitleSideMargins(
 export function avatarInVideo(avatar: Pick<AvatarSettings, "enabled" | "avatarId" | "layout">): boolean {
   return avatar.enabled && !!avatar.avatarId && avatar.layout.visible !== false;
 }
+
+/**
+ * Whether this page shows the presenter: the video has one, and the page is among the chosen ones
+ * when the project puts the presenter on chosen pages only. Clips are made, priced, counted as
+ * 「to do」 and drawn for these pages only.
+ */
+export function presenterOnScene(
+  avatar: Pick<AvatarSettings, "enabled" | "avatarId" | "layout"> & { pages?: AvatarSettings["pages"] },
+  scene: { presenter?: boolean },
+): boolean {
+  return avatarInVideo(avatar) && (avatar.pages !== "chosen" || scene.presenter === true);
+}

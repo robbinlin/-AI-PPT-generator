@@ -30,6 +30,8 @@ export interface FakePage {
   title?: string;
   plainText: string;
   notes?: string;
+  /** PPTX: the slide is hidden in PowerPoint (true/false); leave out for a PDF or an old import. */
+  hiddenInSource?: boolean;
 }
 
 /** Writes a manifest + PNGs + content JSON instead of spawning Python. */
@@ -70,6 +72,7 @@ export class FakeParserRunner implements ParserRunner {
           widthPt: 960,
           heightPt: 540,
           renderFidelity: "native",
+          ...(p.hiddenInSource === undefined ? {} : { hiddenInSource: p.hiddenInSource }),
         }),
       );
       manifest.pages.push({

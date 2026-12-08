@@ -34,6 +34,8 @@ class SlideContent:
     images: list[dict[str, Any]] = field(default_factory=list)
     charts: list[dict[str, Any]] = field(default_factory=list)
     needs_ocr: bool = False
+    # PPTX only: the slide is marked hidden in PowerPoint (skipped in a slide show).
+    hidden_in_source: bool | None = None
 
     def plain_text(self) -> str:
         """Deterministic text used by the API for hashing and prompts."""
@@ -72,6 +74,8 @@ class SlideContent:
             out["title"] = self.title
         if self.notes:
             out["notes"] = self.notes
+        if self.hidden_in_source is not None:
+            out["hiddenInSource"] = self.hidden_in_source
         return out
 
 

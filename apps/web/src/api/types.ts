@@ -136,6 +136,8 @@ export interface ApiClient {
   reorderSlides(projectId: string, req: ReorderSlidesRequest): Promise<ReorderSlidesResponse>;
   setSlideHidden(projectId: string, slideId: string, hidden: boolean): Promise<Slide>;
   updateScene(projectId: string, sceneId: string, req: UpdateSceneRequest): Promise<Scene>;
+  /** Marks exactly these pages as the ones that show the presenter; returns the pages that changed. */
+  setPresenterPages(projectId: string, sceneIds: string[]): Promise<Scene[]>;
   updateScript(projectId: string, sceneId: string, req: UpdateScriptRequest): Promise<ScriptRevision>;
   listScriptRevisions(projectId: string, sceneId: string): Promise<ScriptRevision[]>;
   /** Saves corrected glossary readings; pages that use a changed term get new narration text. */

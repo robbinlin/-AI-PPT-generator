@@ -229,6 +229,9 @@
             "converted",
             "fallback"
           ]
+        },
+        "hiddenInSource": {
+          "type": "boolean"
         }
       },
       "required": [

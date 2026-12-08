@@ -125,6 +125,7 @@ export async function createTranslatedProject(
         index: sc.index,
         muted: sc.muted,
         avatarLayout: sc.avatarLayout,
+        presenter: sc.presenter,
         transitionIn: sc.transitionIn,
         tailPauseSec: sc.tailPauseSec,
         script: empty,

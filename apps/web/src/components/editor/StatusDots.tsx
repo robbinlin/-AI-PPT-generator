@@ -1,4 +1,4 @@
-import { avatarInVideo } from "@lvs/shared";
+import { avatarInVideo, presenterOnScene } from "@lvs/shared";
 import type { DerivedStatus, ProjectSettings, Scene } from "@lvs/shared";
 import { fmt, t } from "../../i18n";
 import { friendlyJobError } from "../../lib/jobErrors";
@@ -37,15 +37,16 @@ export function activeFields(settings: Pick<ProjectSettings, "avatar" | "subtitl
   return STATUS_FIELDS.filter((f) => (f === "avatar" ? avatarInVideo(settings.avatar) : f === "subtitle" ? settings.subtitles.enabled : true));
 }
 
-function useActiveFields(): StatusField[] {
-  const avatarOn = useEditor((s) => (s.detail ? avatarInVideo(s.detail.project.settings.avatar) : true));
+/** For one page: with the presenter on chosen pages only, the other pages have no 人像 to make. */
+function useActiveFields(scene: Scene): StatusField[] {
+  const avatarOn = useEditor((s) => (s.detail ? presenterOnScene(s.detail.project.settings.avatar, scene) : true));
   const subtitlesOn = useEditor((s) => s.detail?.project.settings.subtitles.enabled ?? true);
   return STATUS_FIELDS.filter((f) => (f === "avatar" ? avatarOn : f === "subtitle" ? subtitlesOn : true));
 }
 
 /** Four labelled chips (講/語/人/字), each showing its asset's state by colour and border. */
 export function StatusDots({ scene }: { scene: Scene }) {
-  const fields = useActiveFields();
+  const fields = useActiveFields(scene);
   return (
     <ul className="flex items-center gap-1" aria-label={t.pageList.title}>
       {STATUS_FIELDS.map((field) => {
@@ -110,7 +111,7 @@ export function statusSummary(
 export function StatusSummary({ scene }: { scene: Scene }) {
   // A new translated copy has no scripts until the translation job writes them: say it's coming.
   const translating = useEditor((s) => !!s.detail?.activeJobs.some((j) => j.type === "translate_script"));
-  const fields = useActiveFields(); // before any condition: hooks keep their order
+  const fields = useActiveFields(scene); // before any condition: hooks keep their order
   const source = useEditor((s) => s.detail?.scripts[scene.id]?.source);
   // Video exported and current: a page without a presenter was left that way on purpose.
   const done = useEditor((s) => isProjectDone(s.detail));

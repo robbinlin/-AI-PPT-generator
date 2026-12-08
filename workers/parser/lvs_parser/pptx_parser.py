@@ -128,6 +128,9 @@ def parse_slide(slide, page_number: int, width_pt: float, height_pt: float, fide
                 image["altText"] = str(alt)
             content.images.append(image)
     content.notes = _notes_text(slide)
+    # <p:sld show="0">: hidden in PowerPoint. Always reported (true or false) so a later upload can
+    # tell "still hidden in the deck" from "the user showed this page here".
+    content.hidden_in_source = str(slide._element.get("show", "1")).lower() in ("0", "false")
     return content
 
 

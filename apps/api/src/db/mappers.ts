@@ -87,6 +87,7 @@ export const toScene = (r: SceneRow): Scene => ({
   index: r.index,
   muted: r.muted,
   avatarLayout: opt(r.avatarLayout),
+  presenter: r.presenter,
   transitionIn: opt(r.transitionIn) as Transition | undefined,
   tailPauseSec: r.tailPauseSec,
   scriptRevisionId: opt(r.scriptRevisionId),
